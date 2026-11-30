@@ -101,7 +101,24 @@ TS 侧无对应的 Go 加固：有界响应读取 `jev.go:43-52`（含常量/哨
 `parent` 键必须存在且为 JSON 字面 `null`（顶层主终端；`hc run --bg` 的子代理终端必带父
 地址，`parent` 缺失/`""`/非字符串、非 `"live"` 的 `state` 一律 fail-closed）、`pid > 0`
 后作为 `shell_pid` 供 S3 严格祖先链与 S4 继续证明；MCP 模式允许 jev-mcp 与终端 shell 之间至多一层宿主
-（agy/antigravity 或 pi/pig），其余 hop 一律 fail-closed。解释器脚本提取
+（agy/antigravity 或 pi/pig），其余 hop 一律 fail-closed。**注意这条 hc-only 口径不是「所有模式都查
+hc」的泛称**：它只适用于**扩展模式**与 **MCP 直连模式**（`HC_TERMINAL_ID` 在场）这两类；MCP 模式
+下还有一种**不查 hc** 的宿主形状——常驻 `magpie.service` 代表主代理托管 jev-mcp、其环境里没有任何
+`HC_TERMINAL_ID`（原始值为 `""`）——那类走下面的 Magpie Hub 宿主服务实例分支，见「三种宿主模式」③。
+
+**三种宿主模式**（共用同一套负向标记口径，但「谁能证明宿主」与「是否写 schema」各不相同）：
+① 扩展模式（`IsSubagentSession`，`mcpMode == false`）只认 hc S1–S4；② MCP 直连模式
+（`ResolveMCPAgentIdentity` 且 `HC_TERMINAL_ID` 非空）同样走 hc S1–S4，并同步写出 agy 的
+懒加载 schema；③ MCP Magpie Hub 托管模式（`mcpMode && HC_TERMINAL_ID` **原始值为 `""`**——
+全空白如 `" "` 仍算在场，走 hc 路径并按专用 S1 空白拒绝（`S1: HC_TERMINAL_ID is blank, not a terminal
+address`，先于 `^t[0-9a-z]+$` 形状校验））没有终端 id
+可查，**不查询 hc、不证明调用客户端**，改用内核级 `/proc` 证据（父进程
+`exe` + `cgroup` 按 LF 逐字节精确行 + 定向三跳采集 + 前两跳原始 argv 均可读且
+hop 1（daemon）的 environ 强制可读、hop 0 的 environ 可回退，且无负向标记）
+证明宿主服务实例，**跳过独立懒加载 schema 写入**。三条路径的完整判据、
+fail-closed 条件与信任边界分工见「与 TS 的行为差异」第 25 条。环境变量不提供宿主/服务正证明
+（三种模式都不得凭 `MAGPIE_HUB` / `MCP_HUB` 等变量放行），但参与分支选择（`HC_TERMINAL_ID`
+原始值为空）与负向标记否决。解释器脚本提取
 （`isAgyTokens` / `isPiPigTokens`）与 `checkExecutableTokens` 共用同一张 flag 表：`--` 与
 `-m`/`--module` 取下一个 token 判定，`inlineTextFlags`（`-e`/`--eval`/`-c`/`--command`/
 `-p`/`--print`）立即结束扫描（`bash -c "agy"` 不会被当成 agy 宿主），`flagsWithArgument`
@@ -116,8 +133,11 @@ packed cell 兄弟进程共享该文件。
 ## 与 TS 的行为差异（逐条）
 
 1. **子代理身份判定（SUBAGENT-IDENTITY）采用家族已审 Go 语义**，与 TS 块有差异；
-   **自 v0.4.0（2026-11-25）起 Go 扩展、`cmd/jev-mcp` 与两份 TS 权威源的判据重新对齐为同一
-   hc-only 口径**（此前分叉期的记录见 git 历史）：
+   **自 v0.4.0（2026-11-25）起 Go 扩展、`cmd/jev-mcp` 与两份 TS 权威源的 hc 正证明判据重新对齐**
+   （此前分叉期的记录见 git 历史）；**但 hc-only 口径只覆盖扩展模式与 MCP 直连模式**：
+   MCP Magpie Hub 托管模式（常驻 `magpie.service` 代表主代理托管 jev-mcp、`HC_TERMINAL_ID`
+   原始值为 `""`）不走 hc，改为按宿主服务实例的内核级 `/proc` 证明提前放行，详见下方
+   「三种宿主模式与信任边界分工」：
    - S1/S2 只有 hc 形状：`HC_TERMINAL_ID` 匹配 `^t[0-9a-z]+$` 且 `terminal.get` 回执为存活顶层
      记录（parent 为 JSON null）——伪造终端 id 仍须过 S2/S3/S4，与 TS 方向一致。
    - 宿主锚点由「固定 hop」改为「自身向上第一个 agent-runtime 祖先」（子进程形态）或「自身」
@@ -219,7 +239,12 @@ packed cell 兄弟进程共享该文件。
     并发 agy 读者永远看到完整文件；写入在**每个 `tools/list` 允许分支**触发（`writeFileAtomic`
     内容一致时幂等跳写）且**在 tools/list 响应发出之前完成 best-effort 写入尝试**——写失败不
     阻断响应（`ensureLazySchemaFiles` 忽略写入错误），故不保证 schema 必然已存在；启动路径与
-    被拒分支一律不写全局 schema（子代理被拒时连后台 fire-and-forget 写都不起）。多进程并发写 +
+    被拒分支一律不写全局 schema（子代理被拒时连后台 fire-and-forget 写都不起）。「每个 `tools/list`
+    允许分支」仅指 **MCP 直连模式**下的 `tools/list` 放行（这一类才有 agy 读取方；schema 写入是
+    `cmd/jev-mcp` 这条 MCP 服务进程的行为，扩展模式不经过 `cmd/jev-mcp`，不是 schema 的写入方）；
+    **不写情形是 `"mcp-hub:"` 放行**（Magpie Hub 托管模式）：托管 jev-mcp 的常驻
+    `magpie.service` 守护进程没有 agy 读取方，写盘只会留下无人消费的独立副本；对比之下普通
+    S1–S4 放行照旧写。多进程并发写 +
     并发读实测见 `TestWriteFileAtomicConcurrent`（真实 OS 子进程）。
 21. **`jsNumber` 二进制/八进制与超时整数化**：`jsNumber` 在 `0x` 之外支持 `0b`/`0B`（基数 2）与
     `0o`/`0O`（基数 8）；带符号前缀（`+0b10`）仍为 NaN。`nodeSetTimeout` 对 `[1, maxTimeoutMs]`
@@ -240,6 +265,53 @@ packed cell 兄弟进程共享该文件。
     （PiG `args.go` 不含 `-i/--prompt` 定义，保留剥离属兼容面，不臆造 PiG 选项语义）。
 24. **TS 空 userinfo 大小写**：`jev-gate.ts` 的 `^https?:\/\/[^/?#]*@` 加 `i` flag——
     `HTTP://@127.0.0.1`/`HtTp://@127.0.0.1` 这类大写 scheme 的空 userinfo 此前漏判回环。
+25. **三种宿主模式与信任边界分工（Go 侧加固，无 TS 对应物）**：`identity.go` 的核心
+    fail-closed 判据按宿主形态分成三条互不重叠的路径：
+    - **① 扩展模式**（`IsSubagentSession`）：唯一入口是 hc S1–S4（`HC_TERMINAL_ID` +
+      `terminal.get` 存活顶层记录 + S3 祖先链 + S4 拓扑），`mcpMode == false`，**不可能**
+      走 MCP 专用分支。
+    - **② MCP 直连模式**（`ResolveMCPAgentIdentity` 且 `HC_TERMINAL_ID` 在场——含全空白
+      如 `" "`， trimmed 后按专用 S1 空白拒绝 `S1: HC_TERMINAL_ID is blank, not a terminal address`
+      拒（该专用拒绝先于 `^t[0-9a-z]+$` 形状校验））：同样走 hc
+      S1–S4，MCP 拓扑允许 jev-mcp 与终端 shell 之间至多一层宿主（agy/antigravity 或
+      pi/pig），并且**同步写出** `~/.gemini/antigravity-cli/mcp/jev/` 懒加载 schema——
+      这是 agy 客户端在首个 `tools/list` 响应可见前的读取对象。MCP 直连分支**只允许
+      list 同步尝试写 schema**，启动路径与被拒分支一律不写。
+    - **③ MCP Magpie Hub 托管模式**（`mcpMode && HC_TERMINAL_ID` **原始值为 `""`**，即
+      `resolveMagpieHubParent`；全空白 `" "` 不算缺席，不会进入本分支）：常驻
+      `magpie.service` 守护进程代表主代理托管 jev-mcp，
+      进程树里没有任何 `HC_TERMINAL_ID` 可查，因此改用**内核级 `/proc` 证据**自证：
+      **定向三跳采集**（不用 `readAncestorChain` 走链，避免多读 PID 1 与更远祖先）：
+      hop 0（本进程）`ReadStat` 得 `parentPID`（要求无 err 且 `> 1`）、`ReadArgv`
+      （要求无 err 且非空）、`ReadEnviron`（`nil` 时按 `negativeAncestorMarker` 原逻辑
+      回退查三个变量——**hop 0 的 environ 不强求可读**）；hop 1（`parentPID`）`ReadStat` 得 `grandPID`（要求无 err 且
+      `== 1`）、`ReadArgv`（要求无 err 且 `>= 2`，`Argv[0] == /root/.local/bin/magpie`
+      且 `magpieDaemonSubcommands[Argv[1]]`）、`ReadEnviron`（要求无 err 且非 nil——
+      **仅父进程（守护进程 / hop 1）的 environ 强制可读**）、
+      `ReadExe`（要求无 err 且等于写死的 `/root/.local/bin/magpie`——argv[0] 可被
+      `env -a/--argv0` 掩码改写，内核 exe 符号链接不可）、`ReadCgroup`（要求无 err 且
+      `isMagpieServiceCgroup` 为真——**按 LF 逐字节精确匹配** `0::/system.slice/magpie.service`，
+      不 trim 任何字符：孤立 `\r`、CRLF、前后空格、`.../magpie.service-extra`、
+      `.../magpie.service/child`、legacy v1 控制器带同路径均不匹配）；hop 2（PID 1）
+      **只调 `ReadStat(1)`** 确认 init 节点存在且读取无 err——PID 1 是拓扑终点而非被审跳，
+      **绝不**对其调 `ReadCmdline` / `ReadArgv` / `ReadEnviron`（也不对 hop 0/1 调
+      `ReadCmdline`），其不可读的 cmdline/environ 绝不能被视为「干净」。最后把
+      `[hop0, hop1]` 交给 `negativeAncestorMarker(env, twoHops, 2)` 做前两跳负向标记扫描
+      （只扫这两跳，因为它们的原始 `Argv` 刚刚被强制验证可读——hop 0 与 hop 1 的原始 argv 都
+      必须真实可读（不可回退到 `Cmdline` 拼接）——且 hop 1 的 `Env` 亦被强制可读；hop 0
+      的 `Env` 可回退，见上）。**两跳都要原始 `Argv`，但 environ 可读性要求只对 hop 1 成立**：environ
+      层面仅 hop 1（daemon）强制要求可读，hop 0 的 environ 可读则用、不可读则回退到本进程的三个变量。
+      任一条件不符或读取报错一律 fail-closed，退回普通 S1 判定。**该模式不写懒加载
+      schema**（schema 写入只属于 **MCP 直连放行** 的每次 `tools/list`：幂等写、且在响应前完成；
+      Hub 放行跳过）：托管 jev-mcp 的常驻守护进程没有 agy/antigravity 读取方，写盘只会留下
+      无人消费的独立副本。
+    - **信任边界分工**：`jev-mcp` 只负责「宿主服务实例」这一层核验；多客户端场景下
+      「**仅主代理可调**」由前置宿主层强制隔离，不由本扩展承担——agy 侧由
+      `agy-rules-hook` 拦截 `mcp_magpie_jev__jev_check` 与 `call_mcp_tool` 的
+      `ToolName == "jev__jev_check"`；`claude-code` 子代理以 `--strict-mcp-config` 隔离、
+      不挂 `magpie`；`pig` 子代理以 `--exclude-tools jev_check` 且不走 `magpie` hub。
+      因此 jev-mcp 的放行口径是「宿主服务实例可信」，客户端级隔离规则见上述宿主层，
+      本节不重复承诺其效果。
 
 ## PiG SDK / D78 缺口与绕法
 
@@ -273,13 +345,19 @@ packed cell 兄弟进程共享该文件。
 `/proc` 合成祖先链覆盖 S1–S4 与负向标记、`PIG_HARNESS_ARGV_FILE` 桥接（成功/缺文件/坏 JSON/marker），
 以及 `go.work` 下的并发安全（`-race`）。**不触碰**生产 `/root/.pi`、生产 herdr-core socket 与本地 Magpie：
 
+逐包实测（`env -u PIG_EXT_HOST_INFO go test -count=1 -v ./...`，零外网、零生产路径）：
+
+| 包 | 顶层用例 | 含子测试 PASS 条目 | FAIL | DATA RACE |
+|---|---|---|---|---|
+| `go/jev-gate` | 73 | 386 | 0 | 0 |
+| `go/jev-gate/cmd/jev-mcp` | 18 | 45 | 0 | 0 |
+
 ```
-$ gofmt -l .                     # 无输出
-$ go build ./...                 # exit 0
-$ go vet ./...                   # exit 0
-$ go test -count=1 -race -v ./... # exit 0，171 个测试条目（59 顶层 + 112 子测试）全部 PASS，DATA RACE 0
-ok  github.com/dorokuma/pi-extensions/go/jev-gate  3.3s
+$ gofmt -l go/jev-gate/ go/jev-gate/cmd/jev-mcp/   # 无输出
 ```
+
+各包单独跑：`(cd go/jev-gate && env -u PIG_EXT_HOST_INFO go test -count=1 ./...)` 与
+`(cd go/jev-gate/cmd/jev-mcp && env -u PIG_EXT_HOST_INFO go test -count=1 ./...)`，均 exit 0。
 
 覆盖矩阵（与 TS 行为对照）：
 
@@ -295,12 +373,14 @@ ok  github.com/dorokuma/pi-extensions/go/jev-gate  3.3s
 | HTTP 契约 | `TestCallJevAcceptedEnvelopes`（3 形态）、`TestCallJevUsageAliases`（6 例）、`TestCallJevRequestShape`、`TestCallJevFailures`（10 例）、`TestCallJevRateLimitedBody`、`TestCallJevTimeout`、`TestCallJevCallerCancellation`、`TestCallJevMissingCredential`、`TestCallJevTruncatesPayload`、`TestOversizedResponseBodyFailsClosed`（>4 MiB 响应体：`Call` / `classifyWith` 两路均 fail-closed） |
 | 响应校验 | `TestUnwrapSystemOneBody`（6 例）、`TestValidateAnswers`（含 score 档位越界、未知题型 fail-closed） |
 | 工具/注册 | `TestExecuteCheckInvalidTask` / `…EmptyPayload` / `…ContractLintRole` / `…Success` / `…SummaryKeepsEveryVerdictLine` / `…ContractLintSuccess` / `…Truncation` / `…HTTPError` / `…RequestBodyIsSmall`、`TestJevCheckSchema`、`TestToolDefinition`、`TestProviderConfig`、`TestNewExtensionBranches` |
-| 身份判定 | `TestResolveAgentIdentityNegativeMarkers`（5 例）、`TestResolveAgentIdentityProofChain`（S1 缺失/非地址形状/伪造 id 仍须过 S2、S2 查询失败、S3 不在祖先链/无运行时祖先/空 cmdline、S4 中间运行时/第二个 pi/祖先 env/CLI 标记、主代理子进程/打包单元/融合/融合未知）、`TestQueryHcTerminalInfo`（hc `terminal.get` 报文边界：`parent:null,state:"live"` 成功、缺 `parent` 键/`parent:""`/非字符串 parent/非 `"live"` state/`result:null`/错 id/address 不匹配/zero/negative/fractional/string/bool/缺失 pid/坏 JSON 一律 fail-closed，外加空回复（半关闭 EOF）、出站 `terminal.get` 报文字段抓包（jsonrpc/id/method/params.caller/params.terminal）、无 socket 与静默超时边界——后者用 `t.Cleanup` 关通道立即回收服务端协程）、`TestResolveHcTerminalIdentity`（hc 身份形状：顶层 parent null 判 main、带父地址判 subagent、pid 不在祖先链仍 S3 失败、畸形 terminal id 先于 socket 查询判死、导出 `HC_TERMINAL_SOCKET=/tmp/attacker.sock` 时拨号路径仍恒为硬编码 `HcSocketFile`）、`TestResolveMCPAgentIdentity`（MCP 拓扑：agy/pi 宿主层、`bash -c` inline 非宿主、嵌套宿主、forbidden runtime（含 `/usr/local/bin/dispatch-agent-go` 祖先 S4 拦截）、未知中间层、空 cmdline）、`TestEnvArgv0Masking`（env 掩码：`-a`/`--argv0`/`--argv`/`--arg`/`-ia`/`-iam`/`-S` 七种形态×扩展/MCP 两种模式）、`TestEnvCommandTokens`（GNU env 9.7 选项表 42 例：缩写、簇、尾随缺参、未知/歧义、`-0`、可选参数、`-S` 重扫、permutation-free）、`TestPromptArgStrippingFlagBoundary`（PiG 消费规则：@file/marker 可见、`---` 提示词吞掉）、`TestResolveAgentIdentityUnreadableAncestry`、`TestDetectSubprocessForm`、`TestLoadEffectiveArgs`（6 子例，含「缓存优先于重新 export 的变量」）、`TestLoadEffectiveArgsConcurrent`（8 goroutine × 200 轮并发，`-race`）、`TestReadProcSelf`、`TestPackedCellArgvFileSharedAcrossExtensions`（两顺序×双侧独立 ArgvCache） |
+| 身份判定 | `TestResolveAgentIdentityNegativeMarkers`（5 例）、`TestResolveAgentIdentityProofChain`（S1 缺失/全空白 id 单独拒、非地址形状/伪造 id 仍须过 S2、S2 查询失败、S3 不在祖先链/无运行时祖先/空 cmdline、S4 中间运行时/第二个 pi/祖先 env/CLI 标记、主代理子进程/打包单元/融合/融合未知）、`TestQueryHcTerminalInfo`（hc `terminal.get` 报文边界：`parent:null,state:"live"` 成功、缺 `parent` 键/`parent:""`/非字符串 parent/非 `"live"` state/`result:null`/错 id/address 不匹配/zero/negative/fractional/string/bool/缺失 pid/坏 JSON 一律 fail-closed，外加空回复（半关闭 EOF）、出站 `terminal.get` 报文字段抓包（jsonrpc/id/method/params.caller/params.terminal）、无 socket 与静默超时边界——后者用 `t.Cleanup` 关通道立即回收服务端协程）、`TestResolveHcTerminalIdentity`（hc 身份形状：顶层 parent null 判 main、带父地址判 subagent、pid 不在祖先链仍 S3 失败、畸形 terminal id 先于 socket 查询判死、导出 `HC_TERMINAL_SOCKET=/tmp/attacker.sock` 时拨号路径仍恒为硬编码 `HcSocketFile`）、`TestResolveMCPAgentIdentity`（MCP 拓扑：agy/pi 宿主层、`bash -c` inline 非宿主、嵌套宿主、forbidden runtime（含 `/usr/local/bin/dispatch-agent-go` 祖先 S4 拦截）、未知中间层、空 cmdline）、`TestResolveMCPMagpieHubParent`（Magpie Hub 托管模式：daemon 宿主四个服务子命令放行、扩展模式永不进该分支、**全空白 `HC_TERMINAL_ID` 不得进入该分支**（按原始值判缺席）、真实多层级 cgroup 行匹配、`exe` 不符/读取报错、`cgroup` 不符（含 `hc-hold-*.service`、`herdr-core.service`、`magpie.service-extra`、`magpie.service/child.service`、`magpie.service.d/*.conf`、空内容）/读取报错、父进程 `Env == nil`、父进程 `Cmdline` 非空而原始 `Argv` 缺失、本进程原始 `Argv` 缺失、链在父进程截断无 PID 1 节点、父进程未 reparent 到 init、非受信 argv0、非服务子命令（含 `mcp`）、缺第二 token、**必需 reader 字段为 nil 一律 fail-closed**（`ReadStat`/`ReadArgv`/`ReadEnviron`/`ReadExe`/`ReadCgroup` 五个字段逐一置 nil，不 panic）、本进程/祖先 env 与 argv 负向标记、jev-mcp 与 daemon 之间存在 agent runtime、伪造变量表无效、单跳链、`isMagpieServiceCgroup` 匹配器——按**区分性边界**逐条断言：LF 精确行/无尾换行/跨多层级正例；孤立 `\r`、CRLF、`-extra`、嵌套 child、`hc-hold-*`、`herdr-core`、legacy v1 控制器带同路径、前后空格、缺尾字符、大小写、空内容等反例）、`TestEnvArgv0Masking`（env 掩码：`-a`/`--argv0`/`--argv`/`--arg`/`-ia`/`-iam`/`-S` 七种形态×扩展/MCP 两种模式）、`TestEnvCommandTokens`（GNU env 9.7 选项表 42 例：缩写、簇、尾随缺参、未知/歧义、`-0`、可选参数、`-S` 重扫、permutation-free）、`TestPromptArgStrippingFlagBoundary`（PiG 消费规则：@file/marker 可见、`---` 提示词吞掉）、`TestResolveAgentIdentityUnreadableAncestry`、`TestDetectSubprocessForm`、`TestLoadEffectiveArgs`（6 子例，含「缓存优先于重新 export 的变量」）、`TestLoadEffectiveArgsConcurrent`（8 goroutine × 200 轮并发，`-race`）、`TestReadProcSelf`、`TestParseProcArgv`（含内部/尾部空参数保留）、`TestReadProcArgvPreservesEmptyArgs`（真实子进程跑生产 `readProcArgv(os.Getpid())`，逐项比对 `left`/`""`/`right`）、`TestPackedCellArgvFileSharedAcrossExtensions`（两顺序×双侧独立 ArgvCache） |
 | 分类器回调 | `TestClassifyTypesafeSystemOne`、`…Failures`、`TestClassifyWithoutUsage`、`TestClassifyRejectsMalformedAnswers`（畸形答案 + `bool` 题型 + `score` 数组 `criteria` 正反例）、`TestClassifyBoolQuestionWireMapping`、`TestClassifyRejectsUntrustedBaseUrl` |
 | 并发 | `TestExecuteCheckConcurrent`（8 goroutine × 8 次，`-race`） |
 
 `cmd/jev-mcp` 侧覆盖：`TestVersionFlag`、`TestIdentityResolverIsSharedCore`（真实 handleRPC
 门禁路径 + 环境显式覆写）、`TestMCPIdentityEnvChains`、`TestToolsListGate`、
+`TestToolsListMagpieHubHosted`（`"mcp-hub:"` 放行仍服务 `jev_check`，且不写懒加载 schema——
+普通放行照旧写由 `TestToolsListGate`/`TestSchemaFilesWrittenBeforeToolsListResponse` 覆盖）、
 `TestSchemaFilesWrittenBeforeToolsListResponse`（spy writer 断言响应可见时 schema 已存在且合法）、
 `TestInFlightDroppedBeforeResponseVisible`（spy writer 断言响应字节已交付但 Write 未返回时 id 已注销）、
 `TestLazySchemaNotWrittenWithoutToolsList`（子进程跑真实 main() 启动路径）、

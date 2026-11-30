@@ -291,6 +291,34 @@ func TestToolsListGate(t *testing.T) {
 	})
 }
 
+// TestToolsListMagpieHubHosted covers the one allowed verdict that must NOT
+// leave an independent lazy schema copy behind: jev-mcp hosted by the resident
+// Magpie Hub daemon (reason prefixed "mcp-hub:") has no agy/antigravity reader
+// for ~/.gemini/antigravity-cli/mcp/jev, so writing there would only create
+// leftovers that no client consumes. The contrast — a plain S1-S4 hold verdict
+// keeps the write — is already pinned by TestToolsListGate and
+// TestSchemaFilesWrittenBeforeToolsListResponse, so it is not repeated here.
+func TestToolsListMagpieHubHosted(t *testing.T) {
+	const hubReason = "mcp-hub: hosted by magpie daemon pid=4242"
+	stubIdentity(t, false, hubReason)
+	schemaDir := stubSchemaDirs(t)
+	reply := dispatchOne(t, map[string]any{"jsonrpc": "2.0", "id": 7, "method": "tools/list"})
+	result, _ := reply["result"].(map[string]any)
+	tools, _ := result["tools"].([]any)
+	if len(tools) != 1 {
+		t.Fatalf("magpie-hub hosted tools/list must still serve jev_check, tools=%v", result["tools"])
+	}
+	tool, _ := tools[0].(map[string]any)
+	if tool["name"] != "jev_check" {
+		t.Fatalf("tool = %v", tool)
+	}
+	// The hub-hosted allow path must not write the lazy schema files: neither
+	// the injected dir nor the production mcp/jev dirs get a new copy.
+	if entries, err := os.ReadDir(schemaDir); err != nil || len(entries) != 0 {
+		t.Fatalf("magpie-hub hosted tools/list must not write schema files: entries=%v err=%v", entries, err)
+	}
+}
+
 // TestHelperProcessMain is not a test: it is the real-entrypoint half of
 // TestLazySchemaNotWrittenWithoutToolsList, re-executed as a real OS process
 // so the no-write contract is observed through main() itself (stdin frames →

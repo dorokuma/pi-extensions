@@ -2,8 +2,11 @@ package jevgate
 
 import (
 	"bufio"
+	"encoding/json"
+	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -140,6 +143,21 @@ func TestResolveAgentIdentityProofChain(t *testing.T) {
 		isSubagent, reason := resolveAgentIdentityWithEnv(environment)
 		if !isSubagent || !strings.HasPrefix(reason, "S2:") {
 			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
+		}
+	})
+	t.Run("S1_blank_terminal_id_rejected", func(t *testing.T) {
+		// A PRESENT but all-whitespace id is not an ABSENT id: the MCP-only
+		// Magpie Hub branch must stay closed, and the trimmed value must be
+		// rejected by the dedicated S1 blank rejection ("S1: HC_TERMINAL_ID is
+		// blank, not a terminal address") — that dedicated check runs before the
+		// ^t[0-9a-z]+$ shape check, which still sees the trimmed value. Only the
+		// raw value "" selects the hub branch.
+		for _, blank := range []string{" ", "\t", " \t ", "\n"} {
+			environment := identityFixture(map[string]string{"HC_TERMINAL_ID": blank, "PIG_EXT_SOCKET": "/tmp/x"}, subprocess, 300)
+			isSubagent, reason := resolveAgentIdentityWithEnv(environment)
+			if !isSubagent || !strings.HasPrefix(reason, "S1: HC_TERMINAL_ID is blank, not a terminal address") {
+				t.Fatalf("HC_TERMINAL_ID=%q: isSubagent=%v reason=%q", blank, isSubagent, reason)
+			}
 		}
 	})
 	t.Run("S2_query_failed", func(t *testing.T) {
@@ -1306,4 +1324,684 @@ func TestReadProcSelf(t *testing.T) {
 	if _, ok := readProcPpid(-1); ok {
 		t.Fatal("an invalid pid must not resolve a ppid")
 	}
+}
+
+// hubFixture is the injected-environment builder for the Magpie Hub branch.
+// It keeps the per-pid exe/cgroup tables so one case can override a pid's
+// kernel-level identity (or make its read fail) without rebuilding the whole
+// environment; every other pid keeps the genuine daemon defaults, which is
+// what makes a positive case prove the real kernel-level shape.
+//
+// identityFixture already injects ReadArgv/ReadEnviron for every hop: a hop
+// with no Argv field stays nil (never a space-joined fallback) and a hop with
+// no Env field stays nil (never a synthesized empty map), which is exactly the
+// distinction the hub branch has to make.
+type hubFixture struct {
+	IdentityEnv
+	exes    map[int]string
+	cgroups map[int]string
+	exeErrs map[int]bool
+	cgErrs  map[int]bool
+}
+
+// hubChain is the real topology the resident daemon produces: jev-mcp(100)
+// spawned by magpie(200), which systemd reparented to init(1), with no hc
+// terminal in the picture. Every hop carries its raw Argv and a non-nil Env so
+// the fixture never depends on the Cmdline fallback.
+//
+// PID 1 is the topology ENDPOINT, not an audited hop: its stat being readable
+// is what proves the chain terminated at init, so it carries no Argv/Env and
+// is never negative-scanned (the hub branch scans the first two hops only).
+func hubChain() []AncestorProcess {
+	return []AncestorProcess{
+		{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+			Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+		{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web --no-open --addr 127.0.0.1:3426",
+			Argv: []string{"/root/.local/bin/magpie", "web", "--no-open", "--addr", "127.0.0.1:3426"}, Env: map[string]string{}},
+		{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+	}
+}
+
+// newHubFixture wires the genuine kernel-level readers: every pid resolves to
+// magpieDaemonPath and to the magpie.service cgroup, exactly as the live
+// daemon does (verified on this host: pid 406004 has exe
+// /root/.local/bin/magpie and cgroup 0::/system.slice/magpie.service).
+func newHubFixture(env map[string]string, chain []AncestorProcess) *hubFixture {
+	fixture := &hubFixture{
+		IdentityEnv: identityFixture(env, chain, 0),
+		exes:        map[int]string{},
+		cgroups:     map[int]string{},
+		exeErrs:     map[int]bool{},
+		cgErrs:      map[int]bool{},
+	}
+	for _, entry := range chain {
+		fixture.exes[entry.PID] = magpieDaemonPath
+		fixture.cgroups[entry.PID] = "12:memory:/system.slice/magpie.service\n0::" + magpieServiceCgroupPath + "\n"
+	}
+	fixture.ReadExe = func(pid int) (string, error) {
+		if fixture.exeErrs[pid] {
+			return "", fmt.Errorf("readlink /proc/%d/exe: no such process", pid)
+		}
+		return fixture.exes[pid], nil
+	}
+	fixture.ReadCgroup = func(pid int) (string, error) {
+		if fixture.cgErrs[pid] {
+			return "", fmt.Errorf("open /proc/%d/cgroup: permission denied", pid)
+		}
+		return fixture.cgroups[pid], nil
+	}
+	return fixture
+}
+
+func (f *hubFixture) setExe(pid int, value string)    { f.exes[pid] = value }
+func (f *hubFixture) setExeError(pid int)             { f.exeErrs[pid] = true }
+func (f *hubFixture) setCgroup(pid int, value string) { f.cgroups[pid] = value }
+func (f *hubFixture) setCgroupError(pid int)          { f.cgErrs[pid] = true }
+
+// TestResolveMCPMagpieHubParent covers the one MCP-mode host shape that
+// carries no HC_TERMINAL_ID: the resident Magpie Hub daemon (magpie.service)
+// hosts jev-mcp on the main agent's behalf, so jev-mcp proves its host from
+// the kernel alone. The environment supplies no positive proof here —
+// HC_TERMINAL_ID only selects the branch and the negative markers can only
+// veto — so no exported variable can forge it.
+func TestResolveMCPMagpieHubParent(t *testing.T) {
+	const daemonPID = 200
+	// deny asserts the MCP resolver failed closed: the branch must reject and
+	// the caller must fall back to the ordinary S1 verdict, never to a hub
+	// allow.
+	deny := func(t *testing.T, environment IdentityEnv, what string) {
+		t.Helper()
+		isSubagent, reason := ResolveMCPAgentIdentityWithEnv(environment)
+		if !isSubagent {
+			t.Fatalf("%s must be rejected, got main-agent reason %q", what, reason)
+		}
+		if !strings.HasPrefix(reason, "S1: HC_TERMINAL_ID unset or empty") {
+			t.Fatalf("%s rejected for the wrong reason: %q", what, reason)
+		}
+	}
+	t.Run("daemon_host_passes", func(t *testing.T) {
+		for _, subcommand := range []string{"web", "serve", "daemon", "tray"} {
+			chain := hubChain()
+			chain[1] = AncestorProcess{PID: daemonPID, PPID: 1, Cmdline: "/root/.local/bin/magpie " + subcommand + " --port 8080",
+				Argv: []string{"/root/.local/bin/magpie", subcommand, "--port", "8080"}, Env: map[string]string{}}
+			// No HC_TERMINAL_ID at all: this is the shape the daemon produces.
+			fixture := newHubFixture(map[string]string{}, chain)
+			isSubagent, reason := ResolveMCPAgentIdentityWithEnv(fixture.IdentityEnv)
+			if isSubagent || !strings.HasPrefix(reason, "mcp-hub: hosted by magpie daemon pid=200") {
+				t.Fatalf("subcommand %q: isSubagent=%v reason=%q", subcommand, isSubagent, reason)
+			}
+		}
+	})
+	t.Run("extension_mode_never_takes_the_branch", func(t *testing.T) {
+		// The same chain in extension mode still fails closed at S1: the
+		// magpie hub branch is MCP-only (extension mode requires hc + pi/pig).
+		fixture := newHubFixture(map[string]string{}, hubChain())
+		isSubagent, reason := resolveAgentIdentityWithEnv(fixture.IdentityEnv)
+		if !isSubagent || !strings.HasPrefix(reason, "S1: HC_TERMINAL_ID unset or empty") {
+			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
+		}
+	})
+	t.Run("whitespace_id_is_not_absent", func(t *testing.T) {
+		// A PRESENT but all-whitespace HC_TERMINAL_ID is not the absent id the
+		// resident daemon produces: the branch split is on the RAW value being
+		// "", so " " must NOT enter the hub branch. It stays on the hc path and
+		// is rejected by the dedicated S1 blank rejection ("S1: HC_TERMINAL_ID
+		// is blank, not a terminal address"), which precedes the
+		// ^t[0-9a-z]+$ shape check — the hub allow must never be reachable by
+		// whitespace.
+		for _, blank := range []string{" ", "\t", " \t "} {
+			fixture := newHubFixture(map[string]string{"HC_TERMINAL_ID": blank}, hubChain())
+			isSubagent, reason := ResolveMCPAgentIdentityWithEnv(fixture.IdentityEnv)
+			if !isSubagent {
+				t.Fatalf("HC_TERMINAL_ID=%q must not reach the hub branch: %q", blank, reason)
+			}
+			if strings.HasPrefix(reason, "mcp-hub:") {
+				t.Fatalf("HC_TERMINAL_ID=%q produced a hub allow: %q", blank, reason)
+			}
+			if !strings.HasPrefix(reason, "S1: HC_TERMINAL_ID is blank, not a terminal address") {
+				t.Fatalf("HC_TERMINAL_ID=%q rejected for the wrong reason: %q", blank, reason)
+			}
+		}
+	})
+	t.Run("real_unit_line_matches_across_hierarchies", func(t *testing.T) {
+		// The live daemon carries several hierarchy lines; the match must be on
+		// the unified line's path field, not on a substring anywhere.
+		fixture := newHubFixture(map[string]string{}, hubChain())
+		fixture.setCgroup(daemonPID, "11:devices:/system.slice/magpie.service\n12:memory:/magpie.service\n0::/system.slice/magpie.service\n")
+		isSubagent, reason := ResolveMCPAgentIdentityWithEnv(fixture.IdentityEnv)
+		if isSubagent || !strings.HasPrefix(reason, "mcp-hub: hosted by magpie daemon pid=200") {
+			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
+		}
+	})
+	t.Run("exe_mismatch_rejected", func(t *testing.T) {
+		// argv[0] says magpie but the kernel runs something else (env -a style
+		// argv0 mask, a renamed binary, a wrapper script): the exe link is the
+		// kernel's own answer and must be the trusted path.
+		for _, exe := range []string{
+			"/tmp/fake-magpie",
+			"/root/.local/bin/magpie-spy",
+			"/root/.local/bin/magpiex",
+		} {
+			fixture := newHubFixture(map[string]string{}, hubChain())
+			fixture.setExe(daemonPID, exe)
+			deny(t, fixture.IdentityEnv, "exe "+exe)
+		}
+	})
+	t.Run("exe_read_error_fails_closed", func(t *testing.T) {
+		// An unreadable exe link (permission, exited process) is not proof.
+		fixture := newHubFixture(map[string]string{}, hubChain())
+		fixture.setExeError(daemonPID)
+		deny(t, fixture.IdentityEnv, "unreadable /proc/200/exe")
+	})
+	t.Run("cgroup_mismatch_rejected", func(t *testing.T) {
+		// The parent must really live in magpie.service: a user-session unit,
+		// a nested slice, or a look-alike longer name is not it.
+		for _, cg := range []string{
+			"0::/user.slice/user-0.slice/user@0.service/app.slice/hc-hold-6c756ad5.service\n",
+			"0::/system.slice/herdr-core.service\n",
+			"0::/system.slice/magpie.service-extra\n",
+			"0::/system.slice/magpie.service/child.service\n",
+			"",
+			"0::/system.slice/magpie.service.d/ar-guard.conf\n",
+		} {
+			fixture := newHubFixture(map[string]string{}, hubChain())
+			fixture.setCgroup(daemonPID, cg)
+			deny(t, fixture.IdentityEnv, "cgroup "+cg)
+		}
+	})
+	t.Run("cgroup_read_error_fails_closed", func(t *testing.T) {
+		fixture := newHubFixture(map[string]string{}, hubChain())
+		fixture.setCgroupError(daemonPID)
+		deny(t, fixture.IdentityEnv, "unreadable /proc/200/cgroup")
+	})
+	t.Run("parent_env_unreadable_rejected", func(t *testing.T) {
+		// A nil daemon environ would silently skip the ancestor env scan: it
+		// must never look "clean". Hop 0's nil Env is still tolerated (its own
+		// environment is authoritative for the caller).
+		chain := hubChain()
+		chain[1].Env = nil
+		fixture := newHubFixture(map[string]string{}, chain)
+		deny(t, fixture.IdentityEnv, "daemon environ unreadable")
+
+		// Contrast: hop 0 with a nil Env still resolves, and a hop-0 marker on
+		// this process's own environment still rejects.
+		hop0Nil := hubChain()
+		hop0Nil[0].Env = nil
+		if isSubagent, reason := ResolveMCPAgentIdentityWithEnv(newHubFixture(map[string]string{}, hop0Nil).IdentityEnv); isSubagent {
+			t.Fatalf("hop 0 with a nil Env must still resolve: %q", reason)
+		}
+		marked := newHubFixture(map[string]string{"CTXMODE_ROLE": "worker"}, hubChain())
+		marked.IdentityEnv.ReadEnviron = func(int) map[string]string { return nil }
+		if isSubagent, reason := ResolveMCPAgentIdentityWithEnv(marked.IdentityEnv); !isSubagent || !strings.HasPrefix(reason, "launch marker:") {
+			t.Fatalf("hop 0's own environment marker must still reject: isSubagent=%v reason=%q", isSubagent, reason)
+		}
+	})
+	t.Run("raw_argv_unreadable_rejected", func(t *testing.T) {
+		// A non-empty Cmdline with no raw Argv is the shape an argv mask
+		// produces: the hub branch may not fall back to the joined cmdline to
+		// build the tokens of either this process or the daemon.
+		for _, index := range []int{0, 1} {
+			chain := hubChain()
+			chain[index] = AncestorProcess{PID: chain[index].PID, PPID: chain[index].PPID,
+				Cmdline: "/root/.local/bin/magpie web", Env: map[string]string{}}
+			fixture := newHubFixture(map[string]string{}, chain)
+			deny(t, fixture.IdentityEnv, fmt.Sprintf("raw argv unreadable at index %d", index))
+		}
+	})
+	t.Run("chain_truncated_before_init_rejected", func(t *testing.T) {
+		// The chain stops at the daemon: PID 1's stat is unreadable, so the
+		// ancestry never reaches init and the branch must fail closed instead
+		// of treating a two-hop chain as the resident-service shape.
+		chain := []AncestorProcess{
+			{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+				Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web --no-open --addr 127.0.0.1:3426",
+				Argv: []string{"/root/.local/bin/magpie", "web", "--no-open", "--addr", "127.0.0.1:3426"}, Env: map[string]string{}},
+		}
+		fixture := newHubFixture(map[string]string{}, chain)
+		deny(t, fixture.IdentityEnv, "chain truncated at the daemon")
+	})
+	t.Run("non_init_parent_rejected", func(t *testing.T) {
+		// A daemon that is still a child of another process (not reparented
+		// to init) is not the resident magpie.service shape.
+		chain := []AncestorProcess{
+			{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+				Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: 200, PPID: 300, Cmdline: "/root/.local/bin/magpie web",
+				Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{}},
+			{PID: 300, PPID: 1, Cmdline: "/usr/bin/systemd"},
+		}
+		fixture := newHubFixture(map[string]string{}, chain)
+		deny(t, fixture.IdentityEnv, "daemon not reparented to init")
+	})
+	t.Run("other_executable_rejected", func(t *testing.T) {
+		// Only /root/.local/bin/magpie is trusted; a look-alike absolute path
+		// or a bare "magpie" resolved through PATH is not. These are the three
+		// distinct look-alike shapes: a different directory, a name-prefixed
+		// sibling, and a nested child of the trusted path.
+		for _, argv0 := range []string{
+			"/usr/local/bin/magpie",
+			"/root/.local/bin/magpie-spy",
+			"/root/.local/bin/magpie/x",
+		} {
+			chain := hubChain()
+			chain[1] = AncestorProcess{PID: daemonPID, PPID: 1, Cmdline: argv0 + " web",
+				Argv: []string{argv0, "web"}, Env: map[string]string{}}
+			fixture := newHubFixture(map[string]string{}, chain)
+			deny(t, fixture.IdentityEnv, "argv0 "+argv0)
+		}
+	})
+	t.Run("non_service_subcommand_rejected", func(t *testing.T) {
+		// A one-shot magpie invocation is not the resident daemon: only the
+		// service subcommand (and nothing else) is trusted.
+		for _, subcommand := range []string{"install", "status", "doctor", "mcp"} {
+			chain := hubChain()
+			chain[1] = AncestorProcess{PID: daemonPID, PPID: 1, Cmdline: "/root/.local/bin/magpie " + subcommand,
+				Argv: []string{"/root/.local/bin/magpie", subcommand}, Env: map[string]string{}}
+			fixture := newHubFixture(map[string]string{}, chain)
+			deny(t, fixture.IdentityEnv, "subcommand "+subcommand)
+		}
+	})
+	t.Run("missing_second_token_rejected", func(t *testing.T) {
+		// `magpie` with no subcommand token is not a trusted host either.
+		chain := hubChain()
+		chain[1] = AncestorProcess{PID: daemonPID, PPID: 1, Cmdline: "/root/.local/bin/magpie",
+			Argv: []string{"/root/.local/bin/magpie"}, Env: map[string]string{}}
+		fixture := newHubFixture(map[string]string{}, chain)
+		deny(t, fixture.IdentityEnv, "no subcommand token")
+	})
+	t.Run("missing_reader_fails_closed", func(t *testing.T) {
+		// A caller that leaves one of the hub branch's readers nil must fail
+		// closed, not panic on the nil call and not silently install the real
+		// /proc reader (which would read the host's true ancestry). The reader
+		// FUNCTION FIELD itself is set to nil here — not a callback returning
+		// nil — because that is the shape a partial injected env produces.
+		// isSubagent == true is the caller's S1 fail-closed verdict, never a hub
+		// allow.
+		//
+		// The remaining four readers are wrapped in call counters: with one reader
+		// missing, NO reader may be called at all (calls == 0). That is what
+		// separates "rejected for the missing reader" from "rejected because a
+		// real /proc read failed": the first never starts collecting, the second
+		// would already have called several readers before failing.
+		for _, name := range []string{"ReadStat", "ReadArgv", "ReadEnviron", "ReadExe", "ReadCgroup"} {
+			t.Run(name, func(t *testing.T) {
+				fixture := newHubFixture(map[string]string{}, hubChain())
+				calls := 0
+				countReader := func(fn func(int) (int, bool)) func(int) (int, bool) {
+					return func(pid int) (int, bool) { calls++; return fn(pid) }
+				}
+				countArgv := func(fn func(int) []string) func(int) []string {
+					return func(pid int) []string { calls++; return fn(pid) }
+				}
+				countEnviron := func(fn func(int) map[string]string) func(int) map[string]string {
+					return func(pid int) map[string]string { calls++; return fn(pid) }
+				}
+				countExe := func(fn func(int) (string, error)) func(int) (string, error) {
+					return func(pid int) (string, error) { calls++; return fn(pid) }
+				}
+				countCgroup := func(fn func(int) (string, error)) func(int) (string, error) {
+					return func(pid int) (string, error) { calls++; return fn(pid) }
+				}
+				stat, argv, environ := fixture.ReadStat, fixture.ReadArgv, fixture.ReadEnviron
+				exe, cgroup := fixture.ReadExe, fixture.ReadCgroup
+				fixture.ReadStat = countReader(stat)
+				fixture.ReadArgv = countArgv(argv)
+				fixture.ReadEnviron = countEnviron(environ)
+				fixture.ReadExe = countExe(exe)
+				fixture.ReadCgroup = countCgroup(cgroup)
+				switch name {
+				case "ReadStat":
+					fixture.IdentityEnv.ReadStat = nil
+				case "ReadArgv":
+					fixture.IdentityEnv.ReadArgv = nil
+				case "ReadEnviron":
+					fixture.IdentityEnv.ReadEnviron = nil
+				case "ReadExe":
+					fixture.IdentityEnv.ReadExe = nil
+				case "ReadCgroup":
+					fixture.IdentityEnv.ReadCgroup = nil
+				}
+				isSubagent, reason := ResolveMCPAgentIdentityWithEnv(fixture.IdentityEnv)
+				if !isSubagent {
+					t.Fatalf("nil %s must fail closed, got main-agent reason %q", name, reason)
+				}
+				if calls != 0 {
+					t.Fatalf("nil %s must not start collecting at all: %d reader call(s) were made", name, calls)
+				}
+			})
+		}
+	})
+	t.Run("negative_env_marker_rejected", func(t *testing.T) {
+		// CTXMODE_ROLE / PI_SUBAGENT=1 / PI_ROLE on THIS process rejects even
+		// with a genuine magpie daemon parent: a subagent cannot inherit the
+		// hub's tree and call it proof.
+		for _, marker := range []map[string]string{
+			{"CTXMODE_ROLE": "worker"},
+			{"PI_SUBAGENT": "1"},
+			{"PI_ROLE": "worker"},
+		} {
+			fixture := newHubFixture(marker, hubChain())
+			isSubagent, reason := ResolveMCPAgentIdentityWithEnv(fixture.IdentityEnv)
+			if !isSubagent || !strings.HasPrefix(reason, "launch marker:") {
+				t.Fatalf("marker %v: isSubagent=%v reason=%q", marker, isSubagent, reason)
+			}
+		}
+	})
+	t.Run("ancestor_negative_marker_rejected", func(t *testing.T) {
+		// The same markers on the first two hops (env or argv) reject: hop 0 is
+		// this jev-mcp and hop 1 is the daemon, both of which are proven
+		// readable, so both are negative-scanned.
+		for name, chain := range map[string][]AncestorProcess{
+			"ancestor_env": {
+				{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+					Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+				{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web",
+					Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{"CTXMODE_ROLE": "worker"}},
+				{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+			},
+			"ancestor_env_role": {
+				{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+					Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+				{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web",
+					Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{"PI_ROLE": "worker"}},
+				{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+			},
+			"ancestor_env_subagent": {
+				{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+					Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+				{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web",
+					Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{"PI_SUBAGENT": "1"}},
+				{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+			},
+			"ancestor_argv": {
+				{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+					Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+				{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web --agent worker",
+					Argv: []string{"/root/.local/bin/magpie", "web", "--agent", "worker"}, Env: map[string]string{}},
+				{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+			},
+			"self_argv": {
+				{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go --name role-worker",
+					Argv: []string{"/root/.local/bin/jev-mcp-go", "--name", "role-worker"}, Env: map[string]string{}},
+				{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web",
+					Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{}},
+				{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fixture := newHubFixture(map[string]string{}, chain)
+				deny(t, fixture.IdentityEnv, name)
+			})
+		}
+	})
+	t.Run("pid_one_stat_only", func(t *testing.T) {
+		// PID 1 is the topology ENDPOINT, not an audited hop: the branch reads
+		// its stat and NOTHING else. Two independent claims are pinned here:
+		// (a) a negative marker sitting on PID 1 is never scanned, so it can
+		//     neither reject nor allow — the branch still resolves as the hub
+		//     host; and
+		// (b) the collection is TARGETED at three hops, so ReadCmdline /
+		//     ReadArgv / ReadEnviron are never called for pid == 1 at all (and
+		//     never for hop 2). Counting the calls proves the non-stat readers do
+		//     not even run, which a verdict-only assertion cannot show.
+		chain := hubChain()
+		chain[2] = AncestorProcess{PID: 1, PPID: 0, Cmdline: "/sbin/init --name role-worker",
+			Argv: []string{"/sbin/init", "--name", "role-worker"}, Env: map[string]string{"CTXMODE_ROLE": "worker"}}
+		fixture := newHubFixture(map[string]string{}, chain)
+		var cmdlineCalls, argvCalls, environCalls int
+		readCmdline, readArgv, readEnviron := fixture.ReadCmdline, fixture.ReadArgv, fixture.ReadEnviron
+		fixture.ReadCmdline = func(pid int) string {
+			if pid == 1 {
+				cmdlineCalls++
+			}
+			return readCmdline(pid)
+		}
+		fixture.ReadArgv = func(pid int) []string {
+			if pid == 1 {
+				argvCalls++
+			}
+			return readArgv(pid)
+		}
+		fixture.ReadEnviron = func(pid int) map[string]string {
+			if pid == 1 {
+				environCalls++
+			}
+			return readEnviron(pid)
+		}
+		isSubagent, reason := ResolveMCPAgentIdentityWithEnv(fixture.IdentityEnv)
+		if isSubagent {
+			t.Fatalf("a marker on the PID 1 endpoint must not reject the hub branch: %q", reason)
+		}
+		if !strings.HasPrefix(reason, "mcp-hub: hosted by magpie daemon pid=200") {
+			t.Fatalf("reason = %q", reason)
+		}
+		if cmdlineCalls != 0 || argvCalls != 0 || environCalls != 0 {
+			t.Fatalf("PID 1 must be read for stat only: cmdline=%d argv=%d environ=%d calls", cmdlineCalls, argvCalls, environCalls)
+		}
+	})
+	t.Run("intermediate_ancestor_rejected", func(t *testing.T) {
+		// A real agent runtime between jev-mcp and the daemon is not the hub
+		// shape: jev-mcp must be a direct child of the daemon.
+		chain := []AncestorProcess{
+			{PID: 100, PPID: 150, Cmdline: "/root/.local/bin/jev-mcp-go",
+				Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: 150, PPID: 200, Cmdline: "/usr/local/bin/agy",
+				Argv: []string{"/usr/local/bin/agy"}, Env: map[string]string{}},
+			{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web",
+				Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{}},
+			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+		}
+		fixture := newHubFixture(map[string]string{}, chain)
+		deny(t, fixture.IdentityEnv, "agent runtime between jev-mcp and the daemon")
+	})
+	t.Run("no_forgeable_variable_shortcut", func(t *testing.T) {
+		// Any variable a subagent could export must not switch the verdict:
+		// the branch's positive proof comes only from /proc, while the
+		// environment merely selects the branch (HC_TERMINAL_ID absent) and
+		// feeds the negative markers, which can only veto. A clean non-magpie
+		// parent plus every forgeable variable exported still fails closed.
+		chain := []AncestorProcess{
+			{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
+				Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: 200, PPID: 1, Cmdline: "/bin/bash",
+				Argv: []string{"/bin/bash"}, Env: map[string]string{}},
+			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+		}
+		fixture := newHubFixture(map[string]string{
+			"MAGPIE_HUB":     "1",
+			"MCP_HUB":        "1",
+			"JEVMCP_HUB":     "1",
+			"MAGPIE_HOSTED":  "true",
+			"HC_TERMINAL_ID": "",
+		}, chain)
+		deny(t, fixture.IdentityEnv, "forgeable variables with a non-magpie parent")
+	})
+	t.Run("single_hop_chain_rejected", func(t *testing.T) {
+		// Only this process in the chain: there is no parent to prove.
+		chain := []AncestorProcess{{PID: 100, PPID: 1, Cmdline: "/root/.local/bin/jev-mcp-go"}}
+		fixture := newHubFixture(map[string]string{}, chain)
+		deny(t, fixture.IdentityEnv, "single-hop chain")
+	})
+	t.Run("is_magpie_service_cgroup_matcher", func(t *testing.T) {
+		// The matcher itself: exact unified-line path, other hierarchies
+		// ignored, look-alike and nested paths rejected. Every rejecting case
+		// is byte-level: a legacy v1 controller carrying the same path, one
+		// trailing space, or a stray \r is a different line and must not match.
+		// /proc/<pid>/cgroup is LF-separated on Linux, so the exact line is the
+		// ONLY shape that matches — nothing is trimmed.
+		cases := []struct {
+			raw  string
+			want bool
+		}{
+			{"0::/system.slice/magpie.service\n", true},
+			{"0::/system.slice/magpie.service", true},
+			{"12:memory:/system.slice/magpie.service\n0::/system.slice/magpie.service\n", true},
+			{"11:devices:/system.slice/magpie.service\n12:memory:/magpie.service\n0::/system.slice/magpie.service\n", true},
+			// Byte-level rejections: an isolated \r and a CRLF line are NOT the
+			// exact line, so neither matches (the old TrimSuffix tolerated both).
+			{"0::/system.slice/magpie.service\r", false},
+			{"0::/system.slice/magpie.service\r\n", false},
+			{"0::/system.slice/magpie.service-extra\n", false},
+			{"0::/system.slice/magpie.service/child.service\n", false},
+			{"0::/user.slice/user-0.slice/user@0.service/app.slice/hc-hold-6c756ad5.service\n", false},
+			{"0::/system.slice/herdr-core.service\n", false},
+			{"1:name=systemd:/system.slice/magpie.service\n", false},
+			{"1:name=systemd:/system.slice/magpie.service\n0::/user.slice/user-0.slice/user@0.service\n", false},
+			{"0::/system.slice/magpie.service \n", false},
+			{"0::/system.slice/magpie.service  ", false},
+			{" 0::/system.slice/magpie.service\n", false},
+			{"0::/system.slice/magpie.servic\n", false},
+			{"", false},
+			{"0::\n", false},
+			{"\n\n", false},
+			{"0::/system.slice/MAGPIE.SERVICE\n", false},
+		}
+		for _, testCase := range cases {
+			if got := isMagpieServiceCgroup(testCase.raw); got != testCase.want {
+				t.Fatalf("isMagpieServiceCgroup(%q) = %v, want %v", testCase.raw, got, testCase.want)
+			}
+		}
+	})
+}
+
+// TestParseProcArgv pins the /proc/<pid>/cmdline parsing rule: the kernel
+// terminates every argument with one NUL and the whole vector with a final
+// NUL, so an internal empty argument is a real argv entry and must survive
+// the parse. Dropping it would shift every later argument left, which would
+// silently rewrite the token boundaries both the marker scan and the daemon
+// subcommand check depend on.
+func TestParseProcArgv(t *testing.T) {
+	argv := func(parts ...string) []byte {
+		var raw []byte
+		for _, part := range parts {
+			raw = append(raw, part...)
+			raw = append(raw, 0)
+		}
+		return raw
+	}
+	t.Run("internal_empty_argument_is_preserved", func(t *testing.T) {
+		got := parseProcArgv(argv("/root/.local/bin/magpie", "", "web"))
+		want := []string{"/root/.local/bin/magpie", "", "web"}
+		if len(got) != len(want) {
+			t.Fatalf("parseProcArgv = %q, want %q", got, want)
+		}
+		for index := range want {
+			if got[index] != want[index] {
+				t.Fatalf("parseProcArgv[%d] = %q, want %q (full %q)", index, got[index], want[index], got)
+			}
+		}
+	})
+	t.Run("trailing_empty_argument_is_preserved", func(t *testing.T) {
+		// "a\x00\x00" is argv [a ""], not [a]: the last NUL is the terminator.
+		got := parseProcArgv(argv("/root/.local/bin/magpie", ""))
+		if len(got) != 2 || got[0] != "/root/.local/bin/magpie" || got[1] != "" {
+			t.Fatalf("parseProcArgv = %q, want [/root/.local/bin/magpie \"\"]", got)
+		}
+	})
+	t.Run("multiple_internal_empty_arguments", func(t *testing.T) {
+		got := parseProcArgv(argv("cmd", "", "", "--flag", ""))
+		want := []string{"cmd", "", "", "--flag", ""}
+		if len(got) != len(want) {
+			t.Fatalf("parseProcArgv = %q, want %q", got, want)
+		}
+		for index := range want {
+			if got[index] != want[index] {
+				t.Fatalf("parseProcArgv[%d] = %q, want %q", index, got[index], want[index])
+			}
+		}
+	})
+	t.Run("ordinary_argv_round_trips", func(t *testing.T) {
+		got := parseProcArgv(argv("/root/.local/bin/jev-mcp-go", "--port", "3426"))
+		if len(got) != 3 || got[1] != "--port" || got[2] != "3426" {
+			t.Fatalf("parseProcArgv = %q", got)
+		}
+	})
+	t.Run("empty_and_degenerate_inputs_return_nil", func(t *testing.T) {
+		for name, raw := range map[string][]byte{
+			"nil":        nil,
+			"empty":      {},
+			"terminator": {0},
+			"two_nuls":   {0, 0},
+		} {
+			if got := parseProcArgv(raw); got != nil {
+				t.Fatalf("%s: parseProcArgv(%q) = %q, want nil", name, raw, got)
+			}
+		}
+	})
+}
+
+// TestReadProcArgvPreservesEmptyArgs exercises the PRODUCTION reader
+// readProcArgv(pid) — not the pure parseProcArgv it delegates to — against a
+// real /proc/<pid>/cmdline. The sub-cases above pin the parser with synthetic
+// buffers; this one pins the reader end to end, because only the reader can
+// prove the kernel's NUL framing survives into the returned slice.
+//
+// The reader runs in a real OS subprocess (the test binary re-executed, the
+// standard helper-process pattern cmd/jev-mcp also uses) launched with an
+// INTERNAL empty argument, so the kernel itself writes "left\0\0right\0" into
+// /proc/<pid>/cmdline. The child hands the whole slice readProcArgv returned for
+// its own pid back to the parent, which compares it element by element: an
+// empty argument in the middle must survive as "" — if it were dropped, every
+// later token would shift left and both the negative-marker scan and the
+// daemon-subcommand check would read the wrong boundaries. No synthetic buffer
+// and no parser shortcut is involved.
+func TestReadProcArgvPreservesEmptyArgs(t *testing.T) {
+	// The child's argv is exactly this: the test binary, the -test.run filter
+	// that selects the helper, the "--" that ends flag parsing, and the three
+	// arguments the parent passed (the middle one empty). Comparing the whole
+	// slice also proves the reader neither prepends nor drops a token.
+	want := []string{os.Args[0], "-test.run=^TestReadProcArgvPreservesEmptyArgsHelper$", "--", "left", "", "right"}
+	t.Run("read_proc_argv_preserves_empty_args_in_a_real_subprocess", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "argv.json")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestReadProcArgvPreservesEmptyArgsHelper$", "--", "left", "", "right")
+		cmd.Env = append(os.Environ(),
+			"JEV_READ_PROC_ARGV_HELPER=1",
+			"JEV_READ_PROC_ARGV_OUT="+out,
+		)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("helper subprocess failed: %v\n%s", err, output)
+		}
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatalf("helper wrote no argv: %v", err)
+		}
+		var got []string
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("helper argv is not valid JSON (%q): %v", data, err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("readProcArgv returned %d tokens (%q), want %d (%q)", len(got), got, len(want), want)
+		}
+		for index := range want {
+			if got[index] != want[index] {
+				t.Fatalf("readProcArgv()[%d] = %q, want %q (full %q)", index, got[index], want[index], got)
+			}
+		}
+	})
+}
+
+// TestReadProcArgvPreservesEmptyArgsHelper is not a test: it is the subprocess
+// half of TestReadProcArgvPreservesEmptyArgs, re-executed as a real OS process
+// so the production reader readProcArgv(os.Getpid()) is observed against this
+// process's own /proc/<pid>/cmdline — the file the kernel writes, not a buffer
+// the test built. It dumps the returned slice as JSON at the path the parent
+// injected and exits; a missing or unwritable target exits non-zero so the
+// parent can never mistake a missing file for an empty argv.
+func TestReadProcArgvPreservesEmptyArgsHelper(t *testing.T) {
+	if os.Getenv("JEV_READ_PROC_ARGV_HELPER") != "1" {
+		return
+	}
+	target := os.Getenv("JEV_READ_PROC_ARGV_OUT")
+	if target == "" {
+		os.Exit(2)
+	}
+	encoded, err := json.Marshal(readProcArgv(os.Getpid()))
+	if err != nil {
+		os.Exit(3)
+	}
+	if err := os.WriteFile(target, encoded, 0o600); err != nil {
+		os.Exit(4)
+	}
+	os.Exit(0)
 }

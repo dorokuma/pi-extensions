@@ -13,7 +13,10 @@
 // The lazy schema files agy reads before the first handshake
 // (~/.gemini/antigravity-cli/mcp/jev/) are written on the first allowed
 // tools/list — never at startup and never on a denial, so a rejected
-// subagent's server instance leaves the global dirs untouched.
+// subagent's server instance leaves the global dirs untouched. The one other
+// non-writing case is the "mcp-hub:" verdict: a jev-mcp hosted by the
+// resident Magpie Hub daemon has no agy reader for those files, so it serves
+// the tool list without leaving an independent lazy-schema copy behind.
 package main
 
 import (
@@ -347,6 +350,15 @@ func cancelAllInFlight() {
 // ancestry proof with at most one host layer
 // (agy/antigravity or pi/pig) between jev-mcp and the terminal shell. The Go
 // version ports the full socket/ancestry proof the .mjs comment deferred.
+//
+// hc S1–S4 is only ONE of the two MCP-mode host shapes: when jev-mcp is hosted
+// by the resident magpie.service daemon there is no HC_TERMINAL_ID at all
+// (raw value ""), so the same resolver takes the Magpie Hub host-service
+// branch — kernel-level /proc proof of the host service instance (parent exe,
+// exact unified cgroup line, PID 1 topology endpoint, raw argv on both hops,
+// daemon environ) — which never queries hc, proves nothing about the calling
+// client, and skips the lazy-schema write. A present-but-blank id (" ") is not
+// that branch: it stays on hc S1 and is rejected by the dedicated blank check.
 // ---------------------------------------------------------------------------
 
 // resolveAgentIdentity evaluates the identity verdict for this request.
@@ -436,7 +448,8 @@ func handleRPC(w *responseWriter, msg map[string]any, framingMode string) {
 	case "ping":
 		w.sendResult(id, map[string]any{}, framingMode)
 	case "tools/list":
-		if isSubagent, reason := resolveAgentIdentity(); isSubagent {
+		isSubagent, reason := resolveAgentIdentity()
+		if isSubagent {
 			if os.Getenv("PI_IDENTITY_DEBUG") == "1" {
 				fmt.Fprintf(os.Stderr, "[jev-mcp] tools/list denied (%s)\n", reason)
 			}
@@ -445,11 +458,19 @@ func handleRPC(w *responseWriter, msg map[string]any, framingMode string) {
 			w.sendResult(id, map[string]any{"tools": []any{}}, framingMode)
 			return
 		}
+		// A "mcp-hub:" verdict means jev-mcp is hosted by the resident Magpie
+		// Hub daemon, not by an agy/antigravity MCP client: no agy reads the
+		// lazy schema files in this tree, so writing them would only leave
+		// independent leftovers in the global schema dirs. The hub serves its
+		// own tool surface from this same tools/list reply.
+		hubHosted := strings.HasPrefix(reason, "mcp-hub:")
 		// The lazy schema files must exist before the tools/list response is
 		// visible: agy reads them as soon as the list arrives, so the write
 		// cannot trail the reply (Q5). The denied branch above never reaches
 		// this — a rejected instance still writes nothing.
-		ensureLazySchemaFiles()
+		if !hubHosted {
+			ensureLazySchemaFiles()
+		}
 		w.sendResult(id, map[string]any{"tools": []any{jevToolEntry()}}, framingMode)
 	case "tools/call":
 		handleToolsCall(w, id, params, framingMode)
@@ -792,8 +813,10 @@ func main() {
 	if strings.TrimSpace(os.Getenv("JEV_TIMEOUT_MS")) == "" {
 		_ = os.Setenv("JEV_TIMEOUT_MS", "15000")
 	}
-	// The lazy schema files are written on the first allowed tools/list only:
-	// a server that is launched but never lists tools (e.g. a denied
+	// The lazy schema files are written (idempotently) before the response of
+	// each allowed tools/list — the Magpie Hub-hosted allow is the one
+	// exception that skips the write, since no agy reads those files in that
+	// tree. A server that is launched but never lists tools (e.g. a denied
 	// subagent's probe) must not touch the global schema dirs.
 	w := &responseWriter{out: os.Stdout}
 	readLoop(os.Stdin, w)
