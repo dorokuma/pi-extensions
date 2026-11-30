@@ -11,8 +11,10 @@ package jevgate
 // A session is the main agent only when every positive proof holds; any proof
 // that is missing, unverifiable, failed or timed out resolves as subagent.
 // The classic herdr branch (herdr.sock / HERDR_PANE_ID) was removed with the
-// herdr retirement: herdr-core (hc) is the only positive-proof path, aligned
-// with go/exclude-tools-guard v0.2.0+:
+// herdr retirement: for the extension and the MCP direct mode herdr-core (hc)
+// is the only positive-proof path, aligned with go/exclude-tools-guard v0.2.0+
+// (the MCP Magpie Hub mode below proves a different claim — the host service
+// instance, never the calling client — from the kernel):
 //   S1: HC_TERMINAL_ID is non-empty AND matches ^t[0-9a-z]+$.
 //   S2: the hc server answers terminal.get with a record whose address
 //       echoes the terminal id, whose parent is null — the top-level
@@ -36,15 +38,36 @@ package jevgate
 // scan (PiG consumption rule: no @file, no flag token except "---"-led text)
 // so a main-agent prompt that merely mentions a dispatch path is not a marker.
 //
-// Two call modes share this core:
+// Three call modes share this core:
 //   - extension mode (IsSubagentSession): the host is the first pi/pig
 //     ancestor below the pane shell (subprocess form) or self (fused form);
 //     nothing else agent-runtime-like may sit between hop 0 and the shell.
-//   - MCP mode (ResolveMCPAgentIdentity): at most one host layer
-//     (agy/antigravity or pi/pig) may appear in hop 1..shellIndex-1 and every
-//     other hop must be that host — a second host layer or any unknown
-//     intermediate (ctxmode, dispatch-agent, an extra shell, ...) is
-//     fail-closed, mirroring jev-mcp.mjs.
+//     Only the hc S1–S4 path can prove this mode.
+//   - MCP direct mode (ResolveMCPAgentIdentity with HC_TERMINAL_ID set): at
+//     most one host layer (agy/antigravity or pi/pig) may appear in
+//     hop 1..shellIndex-1 and every other hop must be that host — a second
+//     host layer or any unknown intermediate (ctxmode, dispatch-agent, an
+//     extra shell, ...) is fail-closed, mirroring jev-mcp.mjs. This is the
+//     only MCP mode that also publishes the lazy agy schema.
+//   - MCP Magpie Hub mode (mcpMode && HC_TERMINAL_ID == "" — the RAW
+//     value, so an all-whitespace id such as " " never enters here): the
+//     resident magpie.service daemon hosts jev-mcp on the main agent's
+//     behalf, so no terminal id exists to query and no hc connection is
+//     ever made. This mode does NOT walk S1–S4 and does NOT prove the
+//     calling client: it verifies the host service instance from /proc
+//     alone — the direct parent's /proc/<pid>/exe must resolve to
+//     magpieDaemonPath, its /proc/<pid>/cgroup must carry the exact
+//     unified line "0::/system.slice/magpie.service" (byte-exact, LF
+//     split, nothing trimmed), this process's and the daemon's raw argv
+//     plus the daemon's environ must all be readable, the daemon's raw
+//     argv[1] must be a magpie service subcommand, and the topology must
+//     reach PID 1 — for which ONLY /proc/1/stat is read, as the endpoint:
+//     PID 1's cmdline/argv/environ are never read. The first two hops must
+//     carry no negative launch marker. The environment supplies no
+//     positive proof here — it only selects the branch and feeds the
+//     negative markers, which can only push the verdict toward subagent —
+//     so no exported variable can forge it; this mode also skips the
+//     independent lazy-schema write.
 //
 // Residual surface (known, not covered here): anything that can put another
 // process into a top-level terminal's shell makes the tree look like "shell
@@ -53,6 +76,7 @@ package jevgate
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -247,21 +271,60 @@ func readProcPpid(pid int) (int, bool) {
 	return ppid, true
 }
 
-// readProcArgv reads /proc/<pid>/cmdline as the \0-separated argv, dropping
-// empty tokens ([] on error or for a kernel thread's empty cmdline).
+// parseProcArgv splits a raw /proc/<pid>/cmdline into argv, preserving every
+// internal empty argument (a real process can pass an empty string, and
+// dropping it would silently shift every later argument left — exactly the
+// token-boundary loss the marker scan must never suffer).
+//
+// Kernel convention (verified on this host: /proc/<pid>/cmdline holds each
+// argument followed by one NUL, with a final NUL terminator), so the last
+// byte is the terminator and not an argument: "a\x00\x00b\x00" is argv
+// [a "" b]. Only that one trailing terminator is removed; an empty argument
+// that happens to sit at the end is preserved ("a\x00\x00" -> [a ""]).
+//
+// Returns nil for an unreadable/empty cmdline (a kernel thread's cmdline is
+// empty) and for a cmdline that carries no argument at all (nothing but NUL
+// bytes): an all-empty argv can never prove anything, so it is reported as
+// unreadable rather than as a list of empty arguments. Every argv that has at
+// least one non-empty argument keeps its internal (and trailing) empty
+// arguments exactly as the kernel wrote them.
+func parseProcArgv(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	if raw[len(raw)-1] == 0 {
+		// Drop the kernel's final NUL terminator, never any argument.
+		raw = raw[:len(raw)-1]
+	}
+	parts := bytes.Split(raw, []byte{0})
+	allEmpty := true
+	for _, token := range parts {
+		if len(token) > 0 {
+			allEmpty = false
+			break
+		}
+	}
+	if allEmpty {
+		// No argument at all: an all-empty argv cannot prove anything, so it is
+		// reported as unreadable instead of as a list of empty strings.
+		return nil
+	}
+	argv := make([]string, 0, len(parts))
+	for _, token := range parts {
+		argv = append(argv, string(token))
+	}
+	return argv
+}
+
+// readProcArgv reads /proc/<pid>/cmdline as the \0-separated argv, keeping
+// internal empty arguments (nil on error or for a kernel thread's empty
+// cmdline).
 func readProcArgv(pid int) []string {
 	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
 		return nil
 	}
-	parts := strings.Split(string(data), "\x00")
-	argv := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part != "" {
-			argv = append(argv, part)
-		}
-	}
-	return argv
+	return parseProcArgv(data)
 }
 
 // readProcCmdline reads /proc/<pid>/cmdline (NUL separated) as one line.
@@ -285,6 +348,21 @@ func readProcEnviron(pid int) map[string]string {
 		env[entry[:eq]] = entry[eq+1:]
 	}
 	return env
+}
+
+// readProcExe resolves /proc/<pid>/exe to the binary the kernel is actually
+// running for that pid (the symlink target, already fully resolved). Unlike
+// argv[0] it cannot be masked by env's -a/--argv0 or by a rewritten cmdline,
+// which is why the kernel-level identity checks read it.
+func readProcExe(pid int) (string, error) {
+	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+}
+
+// readProcCgroup reads /proc/<pid>/cgroup verbatim (one line per hierarchy;
+// the unified line is what the magpie.service check matches on).
+func readProcCgroup(pid int) (string, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
+	return string(b), err
 }
 
 // readAncestorChain walks from pid outward, stopping at the first unreadable
@@ -1374,6 +1452,13 @@ type IdentityEnv struct {
 	ReadArgv func(int) []string
 	// ReadEnviron reads /proc/<pid>/environ (nil keeps a hop's injected Env).
 	ReadEnviron func(int) map[string]string
+	// ReadExe resolves /proc/<pid>/exe to the binary the kernel runs for that
+	// pid. Only the Magpie Hub branch reads it: argv[0] can be masked, the
+	// kernel's own exe link cannot.
+	ReadExe func(pid int) (string, error)
+	// ReadCgroup reads /proc/<pid>/cgroup. Only the Magpie Hub branch reads
+	// it: the cgroup names the systemd unit the pid really belongs to.
+	ReadCgroup func(pid int) (string, error)
 	// Environ enumerates the environment for the PIG_EXT_SOCKET_<NAME> keys,
 	// whose names are not known in advance.
 	Environ func() []string
@@ -1398,6 +1483,8 @@ func defaultIdentityEnv() IdentityEnv {
 		ReadCmdline:   readProcCmdline,
 		ReadArgv:      readProcArgv,
 		ReadEnviron:   readProcEnviron,
+		ReadExe:       readProcExe,
+		ReadCgroup:    readProcCgroup,
 		Environ:       os.Environ,
 		HcSocketPath:  HcSocketFile,
 		QueryHcSocket: queryHcTerminalInfo,
@@ -1494,6 +1581,12 @@ func fillIdentityDefaults(env *IdentityEnv) {
 	if env.ReadEnviron == nil && !customProcReaders {
 		env.ReadEnviron = readProcEnviron
 	}
+	if env.ReadExe == nil {
+		env.ReadExe = readProcExe
+	}
+	if env.ReadCgroup == nil {
+		env.ReadCgroup = readProcCgroup
+	}
 	if env.Environ == nil {
 		env.Environ = os.Environ
 	}
@@ -1508,10 +1601,28 @@ func fillIdentityDefaults(env *IdentityEnv) {
 	}
 }
 
-// resolveIdentity is the shared S1–S4 walk. Negative markers (environment and
-// argv) and the S1/S2/S3 positive proofs run identically for both modes; the
-// ancestor scan then branches on extension vs MCP host topology.
+// resolveIdentity is the shared S1–S4 walk. The negative markers (environment and
+// argv) are collected once for every mode; the positive proof then splits: only
+// the extension mode and MCP-direct mode walk hc S1–S4, while the MCP Magpie Hub
+// branch (MCP mode with a raw-empty HC_TERMINAL_ID) is allowed earlier, on its own
+// kernel-level host-service proof, and never reaches the hc walk at all. The
+// ancestor scan afterwards branches on extension vs MCP host topology.
 func resolveIdentity(env IdentityEnv, mcpMode bool) (bool, string) {
+	// Record whether the caller assembled every reader the MCP Magpie Hub branch
+	// needs, BEFORE fillIdentityDefaults installs any default. That branch proves
+	// the host service instance from the kernel, so a nil reader must fail closed
+	// rather than be backfilled: fillIdentityDefaults would install the real /proc
+	// reader, which would read the HOST's true ancestry — exactly the fact the
+	// branch is supposed to prove, not something a default may conjure. The
+	// production entry defaultIdentityEnv() assembles all five readers, so the
+	// production path always has hubReadersComplete == true; only a test or an
+	// injected entry that deliberately omits one gets false, and that falls to the
+	// ordinary S1 fail-closed verdict below without calling any reader at all.
+	hubReadersComplete := env.ReadStat != nil &&
+		env.ReadArgv != nil &&
+		env.ReadEnviron != nil &&
+		env.ReadExe != nil &&
+		env.ReadCgroup != nil
 	fillIdentityDefaults(&env)
 
 	effectiveArgs, err := loadEffectiveArgs(env.Getenv, env.Args, env.ArgvCache)
@@ -1528,8 +1639,41 @@ func resolveIdentity(env IdentityEnv, mcpMode bool) (bool, string) {
 	// `hc run --bg` subagent terminal always carries its parent's address —
 	// plus a matching address and a positive pid that becomes the shell_pid
 	// S3/S4 run against.
-	termID := strings.TrimSpace(env.Getenv("HC_TERMINAL_ID"))
+	//
+	// The branch split is on the RAW value being the empty string, never on the
+	// trimmed one: an id that is present but all whitespace (" ") is still a
+	// present id, so it stays on the hc path and is rejected by the dedicated S1
+	// blank rejection below (which precedes the ^t[0-9a-z]+$ shape check, and
+	// which sees the trimmed value, preserving hc's normalization of whitespace
+	// around a valid id). Only a genuinely absent id lets the MCP Magpie Hub
+	// branch in — that is the only shape the resident daemon produces.
+	rawTermID := env.Getenv("HC_TERMINAL_ID")
+	termID := strings.TrimSpace(rawTermID)
 	if termID == "" {
+		if rawTermID != "" {
+			return failClosed("S1: HC_TERMINAL_ID is blank, not a terminal address")
+		}
+		// MCP mode has one non-hc host shape: the resident Magpie Hub daemon
+		// (magpie.service) hosts jev-mcp on the main agent's behalf, so no
+		// HC_TERMINAL_ID is present in its environment. That branch proves the
+		// host SERVICE INSTANCE from /proc (exe + exact unified cgroup line +
+		// PID 1 topology endpoint + readable raw argv on both of the first two
+		// hops and readable environ on hop 1 (the daemon) only — hop 0 environ
+		// falls back to this process's three variables — all free of negative
+		// markers); it never queries hc and never claims anything about the
+		// calling client. Extension mode never takes it. The environment
+		// supplies no positive proof here: HC_TERMINAL_ID only selects the
+		// branch, and the negative markers can only push toward subagent, never
+		// toward the hub allow, so an exported variable cannot forge it. An
+		// incomplete reader set (hubReadersComplete == false, i.e. an injected
+		// env that omitted one of the five readers) never enters the branch at
+		// all and never touches a reader: it drops straight to the S1 verdict
+		// below.
+		if mcpMode && hubReadersComplete {
+			if reason, ok := resolveMagpieHubParent(env); ok {
+				return false, reason
+			}
+		}
 		return failClosed("S1: HC_TERMINAL_ID unset or empty")
 	}
 	if !hcTerminalIDPattern.MatchString(termID) {
@@ -1576,10 +1720,25 @@ func resolveIdentity(env IdentityEnv, mcpMode bool) (bool, string) {
 	// The negative-marker scan covers this process's own environment + bridged
 	// argv (done above) and every ancestor hop 0..shellIndex-1: the environ and
 	// cmdline of an ancestor can reveal the launch just as well.
-	for hop := 0; hop < shellIndex; hop++ {
+	if _, hit := negativeAncestorMarker(env, chain, shellIndex); hit != "" {
+		return failClosed(fmt.Sprintf("S4: %s", hit))
+	}
+
+	if mcpMode {
+		return resolveMCPHostTopology(chain, shellIndex, termID, shellPID)
+	}
+	return resolveExtensionHostTopology(env, chain, shellIndex, termID, shellPID)
+}
+
+// negativeAncestorMarker scans hops 0..limit-1 of a chain for a negative launch
+// marker (ancestor /proc environ or argv) and returns the first one's reason
+// fragment. Hop 0's own process environment is already checked by the caller
+// via env.Getenv; its /proc environ adds nothing new but an injected Env is
+// honoured, so the hop-0 map is rebuilt from the environment exactly as the
+// original inline scan did. Returns (0, "") when every hop is clean.
+func negativeAncestorMarker(env IdentityEnv, chain []AncestorProcess, limit int) (int, string) {
+	for hop := 0; hop < limit && hop < len(chain); hop++ {
 		entry := chain[hop]
-		// Hop 0's own process environment is already checked above via env.Getenv;
-		// its /proc environ adds nothing new but an injected Env is honoured.
 		ancestorEnv := entry.Env
 		if ancestorEnv == nil && hop == 0 {
 			ancestorEnv = map[string]string{
@@ -1589,22 +1748,212 @@ func resolveIdentity(env IdentityEnv, mcpMode bool) (bool, string) {
 			}
 		}
 		if marker, hit := negativeEnvMarker(ancestorEnv); hit {
-			return failClosed(fmt.Sprintf("S4: ancestor pid=%d at hop=%d has %s", entry.PID, hop, marker))
+			return hop, fmt.Sprintf("ancestor pid=%d at hop=%d has %s", entry.PID, hop, marker)
 		}
-		tokens := tokensOf(entry)
-		if HasSubagentCliFlags(tokens) {
+		if HasSubagentCliFlags(tokensOf(entry)) {
 			cmd := entry.Cmdline
 			if len(cmd) > 60 {
 				cmd = cmd[:60]
 			}
-			return failClosed(fmt.Sprintf("S4: subagent CLI flag in ancestor pid=%d %q", entry.PID, cmd))
+			return hop, fmt.Sprintf("subagent CLI flag in ancestor pid=%d %q", entry.PID, cmd)
 		}
 	}
+	return 0, ""
+}
 
-	if mcpMode {
-		return resolveMCPHostTopology(chain, shellIndex, termID, shellPID)
+// magpieDaemonPath is the only trusted Magpie Hub daemon executable. The
+// resident magpie.service hosts MCP servers (including jev-mcp) on the main
+// agent's behalf, so jev-mcp inherits no HC_TERMINAL_ID; the positive proof is
+// this path resolved through /proc/<pid>/exe plus the daemon's cgroup and
+// service subcommand — none of which is read from the environment.
+const magpieDaemonPath = "/root/.local/bin/magpie"
+
+// magpieServiceCgroupPath is the cgroup the resident magpie.service unit puts
+// its processes in. /proc/<pid>/cgroup carries one line per hierarchy; the
+// unified line's path is the third colon-separated field.
+const magpieServiceCgroupPath = "/system.slice/magpie.service"
+
+// isMagpieServiceCgroup reports whether raw (the content of /proc/<pid>/cgroup)
+// carries the unified-hierarchy line naming the magpie.service cgroup.
+//
+// The match is per line and byte-exact: the line must be exactly
+// "0::/system.slice/magpie.service". Nothing is trimmed — /proc/<pid>/cgroup is
+// LF-separated on Linux, so a line carrying a stray \r (an isolated \r or a
+// CRLF-terminated read) is a DIFFERENT line and never matches, exactly like a
+// leading or trailing space. The controller must be the unified hierarchy
+// ("0::"); a legacy v1 controller carrying the same path
+// ("1:name=systemd:/system.slice/magpie.service") is not the unified hierarchy
+// and never matches. A path that merely starts with the prefix
+// (".../magpie.service-extra", a nested ".../magpie.service/child") is likewise
+// rejected.
+func isMagpieServiceCgroup(raw string) bool {
+	want := "0::" + magpieServiceCgroupPath
+	for _, line := range strings.Split(raw, "\n") {
+		if line == want {
+			return true
+		}
 	}
-	return resolveExtensionHostTopology(env, chain, shellIndex, termID, shellPID)
+	return false
+}
+
+// magpieDaemonSubcommands are the long-running magpie subcommands: only these
+// can be the daemon process hosting an MCP server. A one-shot subcommand
+// (`install`, `upgrade`, a bare `magpie` ...) is never a trusted host.
+var magpieDaemonSubcommands = map[string]bool{
+	"web": true, "serve": true, "daemon": true, "tray": true,
+}
+
+// resolveMagpieHubParent resolves the one MCP-mode host shape that carries no
+// HC_TERMINAL_ID: a resident Magpie Hub daemon (magpie.service, reparented to
+// init) that hosts jev-mcp for the main agent. It returns the allow reason only
+// when the ancestry proves that shape; every failure returns ok=false so the
+// caller falls back to the ordinary S1 fail-closed verdict. The negative-marker
+// scan is shared with the hc path (negativeAncestorMarker).
+//
+// Nothing is taken from the environment: the positive proof is kernel-level and
+// /proc-only — the direct parent's exe symlink and cgroup, the raw argv of this
+// process and of the daemon, the daemon's environ, and a topology that reaches
+// PID 1. The environment only selects this branch and feeds the negative
+// markers (which can push the verdict toward subagent, never toward main), so a
+// subagent cannot forge a hub allow by exporting a variable.
+//
+// The collection is TARGETED at exactly three hops, not a walk: readAncestorChain
+// would keep reading past the daemon (PID 1's cmdline/argv/environ, then further
+// ancestors), and this branch has no use for any of it. Only these reads are
+// performed:
+//
+//	hop 0 (env.PID, this jev-mcp):  stat -> parentPID (must be > 1), raw argv
+//	                              (must be non-empty), environ (may be nil —
+//	                              negativeAncestorMarker then falls back to this
+//	                              process's own three variables). Only the
+//	                              DIRECT parent (hop 1, the daemon) must have
+//	                              its environ readable; hop 0's own environ may
+//	                              be unreadable.
+//	hop 1 (parentPID, the daemon):  stat -> grandPID (must be exactly 1), raw
+//	                              argv (>= 2 tokens, argv[0] the trusted path,
+//	                              argv[1] a service subcommand), environ (MUST
+//	                              be readable — this is the one enforced
+//	                              environ), exe (must resolve to the trusted
+//	                              path), cgroup (must carry the exact unified
+//	                              line).
+//	hop 2 (PID 1):                  stat ONLY, to confirm the init node exists
+//	                              and the read succeeds. PID 1 is the topology
+//	                              ENDPOINT, never an audited hop: its cmdline,
+//	                              argv and environ are never read (they are
+//	                              typically unreadable, and an unreadable read
+//	                              must never be mistaken for "clean").
+//
+// Fail-closed throughout: a read error, a missing or non-matching exe or
+// cgroup, a topology that does not reach PID 1, an unreadable argv or daemon
+// environ, or any negative marker resolves as "not the hub host" and the
+// caller falls back to the ordinary S1 fail-closed verdict.
+//
+// Entry precondition: the caller (resolveIdentity) only reaches this function
+// when all five readers were already non-nil (hubReadersComplete) — recorded
+// before fillIdentityDefaults ran, so no nil field can be backfilled with the
+// real /proc reader here. The nil guard below repeats that check in place for a
+// direct unit call with a partial env.
+func resolveMagpieHubParent(env IdentityEnv) (string, bool) {
+	// A caller (a test injecting a partial env, or a future host) that leaves a
+	// required reader nil must not be able to panic here, and must not be able to
+	// make this branch silently install the real /proc reader instead — that
+	// would read the host's true ancestry, which is exactly the fact this branch
+	// is supposed to prove, not something a nil field may conjure. The caller
+	// therefore only reaches this function when hubReadersComplete was true (the
+	// five readers were already recorded non-nil in resolveIdentity, before
+	// fillIdentityDefaults ran); this guard is the second, in-place belt so a
+	// direct unit call with a partial env still fails closed instead of panicking
+	// or backfilling a default reader.
+	if env.ReadStat == nil || env.ReadArgv == nil || env.ReadEnviron == nil || env.ReadExe == nil || env.ReadCgroup == nil {
+		return "", false
+	}
+
+	// ---- hop 0: this jev-mcp process ----
+	parentPID, ok := env.ReadStat(env.PID)
+	if !ok || parentPID <= 1 {
+		// No readable stat, or no parent above init: there is no daemon to
+		// prove. (parentPID <= 0 is a malformed stat; parentPID == 1 means this
+		// process is a direct child of init, which is not the hosted shape.)
+		return "", false
+	}
+	hop0Argv := env.ReadArgv(env.PID)
+	if len(hop0Argv) == 0 {
+		// The raw argv must be readable straight from /proc/<pid>/cmdline: the
+		// space-joined Cmdline fallback is not acceptable proof, because it
+		// loses the \0 token boundaries the marker scan depends on. A Cmdline
+		// that is non-empty while ReadArgv returned nothing is exactly the shape
+		// a masked argv produces, so it is rejected.
+		return "", false
+	}
+	// hop 0's own environ is authoritative for the caller, so a nil read is
+	// tolerated here: negativeAncestorMarker rebuilds the hop-0 map from the
+	// process environment instead.
+	hop0Env := env.ReadEnviron(env.PID)
+
+	// ---- hop 1: the daemon that must be the direct parent ----
+	grandPID, ok := env.ReadStat(parentPID)
+	if !ok || grandPID != 1 {
+		// The daemon must have been reparented to init: a stat read failure
+		// (hop-1 stat unreadable, chain truncated) or a parent that is still
+		// under another process is not the resident magpie.service shape.
+		return "", false
+	}
+	hop1Argv := env.ReadArgv(parentPID)
+	if len(hop1Argv) < 2 {
+		return "", false
+	}
+	if hop1Argv[0] != magpieDaemonPath || !magpieDaemonSubcommands[hop1Argv[1]] {
+		// Only the trusted path running a long-running service subcommand can
+		// be the daemon hosting an MCP server.
+		return "", false
+	}
+	hop1Env := env.ReadEnviron(parentPID)
+	if hop1Env == nil {
+		// The daemon's own environ must be readable: an unreadable one is nil
+		// and would silently skip the ancestor env scan, which must never look
+		// "clean".
+		return "", false
+	}
+	// Kernel-level identity of the direct parent: the exe the kernel runs and
+	// the systemd unit it belongs to. Both must be readable and match; argv[0]
+	// is maskable (env -a/--argv0), the kernel's own exe link is not.
+	exe, err := env.ReadExe(parentPID)
+	if err != nil || exe != magpieDaemonPath {
+		return "", false
+	}
+	cg, err := env.ReadCgroup(parentPID)
+	if err != nil || !isMagpieServiceCgroup(cg) {
+		return "", false
+	}
+
+	// ---- hop 2: PID 1 as the topology endpoint, stat ONLY ----
+	if _, ok := env.ReadStat(1); !ok {
+		// The chain must terminate at an init node whose stat is readable; that
+		// readability is the whole proof. Nothing else about PID 1 is read.
+		return "", false
+	}
+
+	// Negative-marker scan of the first two hops only (hop 0 = this jev-mcp, hop
+	// 1 = the daemon). BOTH hops had their raw Argv forced readable above, and hop
+	// 1 additionally had its Env forced readable; hop 0's own Env may be nil (it
+	// then falls back to this process's three variables), which is why the scan is
+	// limited to the two hops whose argv — and, for hop 1, whose environ — are
+	// actually proven. Scanning further would have to trust unverified reads on
+	// PID 1, whose unreadable cmdline/environ must never be mistaken for
+	// "clean".
+	twoHops := []AncestorProcess{
+		{PID: env.PID, PPID: parentPID, Argv: hop0Argv, Env: hop0Env,
+			// Diagnostics only: joined from the raw argv that was just proven
+			// readable, never read from /proc and never used as proof (tokensOf
+			// prefers Argv).
+			Cmdline: strings.Join(hop0Argv, " ")},
+		{PID: parentPID, PPID: grandPID, Argv: hop1Argv, Env: hop1Env,
+			Cmdline: strings.Join(hop1Argv, " ")},
+	}
+	if _, hit := negativeAncestorMarker(env, twoHops, 2); hit != "" {
+		return "", false
+	}
+	return fmt.Sprintf("mcp-hub: hosted by magpie daemon pid=%d", parentPID), true
 }
 
 // resolveMCPHostTopology is the MCP-mode S4: between jev-mcp and the pane

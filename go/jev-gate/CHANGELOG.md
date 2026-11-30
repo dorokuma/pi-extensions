@@ -2,6 +2,66 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Magpie Hub host-service proof for MCP mode with no
+  `HC_TERMINAL_ID`** (`resolveMagpieHubParent` in `identity.go`): when the
+  MCP server runs hosted by the resident `magpie.service` daemon
+  (`mcpMode && HC_TERMINAL_ID == ""` — the **raw** value, so an
+  all-whitespace id such as `" "` never enters the branch), the branch
+  verifies the host *service instance* from the kernel instead of querying
+  hc: the direct parent's `/proc/<pid>/exe` must resolve to the hard-coded
+  `/root/.local/bin/magpie` (argv[0] is maskable, the kernel exe link is
+  not), its `/proc/<pid>/cgroup` must carry the exact unified-hierarchy
+  line `0::/system.slice/magpie.service` matched **byte-exactly per LF**
+  (nothing is trimmed), the raw argv of this process and the daemon plus
+  the daemon's environ must all be readable, and the daemon's raw argv[1]
+  must be a magpie service subcommand. The collection is **targeted at
+  three hops** — no `readAncestorChain` walk: hop 0 (this process) reads
+  stat/argv/environ, hop 1 (the daemon) reads stat/argv/environ/exe/cgroup,
+  and hop 2 (PID 1) reads **stat only**, as the topology endpoint (its
+  cmdline/argv/environ are never read). The first two hops must carry no
+  negative launch marker. This mode never proves the calling client and
+  never connects to hc; the environment supplies no positive proof (it
+  only selects the branch and feeds the negative markers), so no exported
+  variable can forge it. The mode also **skips the independent
+  lazy-schema write** — the resident daemon has no agy/antigravity reader,
+  so writing would only leave an unconsumed copy.
+
+### Fixed
+
+- `isMagpieServiceCgroup` now matches the unified-hierarchy line **byte-exactly
+  per LF** (`line == "0::/system.slice/magpie.service"` with nothing trimmed,
+  never `strings.TrimSpace` and never a trailing-`\r` trim):
+  `/proc/<pid>/cgroup` is LF-separated on Linux, so a line carrying a stray
+  `\r` — an isolated `\r` (`0::/system.slice/magpie.service\r`) or a
+  CRLF-terminated read (`...service\r\n`) — is a *different* line and no
+  longer matches, exactly like a legacy v1 controller line carrying the
+  same path (`1:name=systemd:/system.slice/magpie.service`) or a path with
+  one leading/trailing ASCII space.
+- `parseProcArgv` (extracted from `readProcArgv`) preserves internal and
+  trailing empty argv entries instead of dropping them, so
+  `["magpie", "", "web"]` keeps its token boundaries — dropping them
+  shifted every later argument left and silently rewrote the boundaries
+  both the negative-marker scan and the daemon-subcommand check rely on.
+  A cmdline carrying no argument at all (nothing but NUL bytes) still
+  returns nil.
+- The Magpie Hub branch now splits on the **raw** `HC_TERMINAL_ID` being
+  `""`: an id that is present but all whitespace (`" "`, `"\t"`) is a
+  *present* id, so it stays on the hc path and is rejected by the
+  dedicated S1 blank rejection (`S1: HC_TERMINAL_ID is blank, not a
+  terminal address` — the dedicated blank check runs before the
+  `^t[0-9a-z]+$` shape check, which still sees the trimmed value,
+  preserving hc's normalization of whitespace around a valid id)
+  instead of silently selecting the hub branch.
+- The Magpie Hub negative-marker scan is limited to the first two hops
+  (this process and the daemon) — exactly the two hops whose raw argv and
+  the daemon's environ were just forced readable. PID 1 is the topology
+  endpoint, not an audited hop, so only its **stat** is read: the targeted
+  three-hop collection never calls `ReadCmdline`/`ReadArgv`/`ReadEnviron`
+  for PID 1, and its unreadable cmdline/environ is never mistaken for
+  "clean" (a marker on it can neither reject nor allow).
+
 ## [0.4.0] - 2026-11-25
 
 ### Breaking Changes
