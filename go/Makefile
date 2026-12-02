@@ -10,7 +10,7 @@ PIG_ISOLATED_DIR ?= $(PIG_HOME_DIR)/agent
 # `cd <component> && go build/vet/test ./...` manually if the archived source
 # needs to be exercised. (herdr-agent-state was removed entirely with the
 # classic herdr retirement; it is not listed here.)
-RETIRED_COMPONENTS := herdsman moshi-hooks pi-context-pruning
+RETIRED_COMPONENTS := herdsman moshi-hooks pi-context-pruning ctxmode ctx-orchestrate
 ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod)))
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
 

@@ -1370,23 +1370,22 @@ func TestFilterActiveTools(t *testing.T) {
 		"ask_user_question",
 	}
 
-	t.Run("MainAgent_Excludes4Tools_PreservesOrder", func(t *testing.T) {
+	t.Run("MainAgent_KeepsNativeTools", func(t *testing.T) {
 		filtered, changed := FilterActiveTools(input, false)
-		if !changed {
-			t.Errorf("expected changed=true")
+		if changed {
+			t.Errorf("expected changed=false for main agent, got %v", filtered)
 		}
-		expected := []string{"read", "edit", "write", "custom_tool", "jev_check", "ask_user_question"}
-		if !reflect.DeepEqual(filtered, expected) {
-			t.Errorf("unexpected filtered tools.\nExpected: %v\nGot:      %v", expected, filtered)
+		if !reflect.DeepEqual(filtered, input) {
+			t.Errorf("unexpected filtered tools.\nExpected: %v\nGot:      %v", input, filtered)
 		}
 	})
 
-	t.Run("Subagent_Excludes6Tools_PreservesOrder", func(t *testing.T) {
+	t.Run("Subagent_Excludes2MainOnlyTools_PreservesOrder", func(t *testing.T) {
 		filtered, changed := FilterActiveTools(input, true)
 		if !changed {
 			t.Errorf("expected changed=true")
 		}
-		expected := []string{"read", "edit", "write", "custom_tool"}
+		expected := []string{"read", "bash", "edit", "grep", "write", "find", "ls", "custom_tool"}
 		if !reflect.DeepEqual(filtered, expected) {
 			t.Errorf("unexpected filtered tools for subagent.\nExpected: %v\nGot:      %v", expected, filtered)
 		}
@@ -1417,19 +1416,19 @@ func TestFilterActiveTools(t *testing.T) {
 func TestEnforceToolExclusions_SetterCalls(t *testing.T) {
 	t.Run("InvokesSetterWhenChanged", func(t *testing.T) {
 		mgr := &mockToolManager{
-			activeTools: []string{"read", "bash", "edit", "grep"},
+			activeTools: []string{"read", "bash", "edit", "jev_check"},
 		}
-		isSub, err := EnforceToolExclusions(mgr, false)
+		isSub, err := EnforceToolExclusions(mgr, true)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if isSub {
-			t.Errorf("expected isSub=false")
+		if !isSub {
+			t.Errorf("expected isSub=true")
 		}
 		if len(mgr.setCalls) != 1 {
 			t.Fatalf("expected exactly 1 call to SetActiveTools, got %d", len(mgr.setCalls))
 		}
-		expected := []string{"read", "edit"}
+		expected := []string{"read", "bash", "edit"}
 		if !reflect.DeepEqual(mgr.setCalls[0], expected) {
 			t.Errorf("expected set active tools %v, got %v", expected, mgr.setCalls[0])
 		}
@@ -1486,161 +1485,28 @@ func TestEnforceToolExclusions_SetterCalls(t *testing.T) {
 	})
 }
 
-// 4b. EnforceToolExclusions codemode interlock tests: an active codemode is
-// stripped whenever the ctx-orchestrate guard (ctx_search_digest) is missing
-// or the probe fails -- and the regular exclusion set is never skipped.
-func TestEnforceToolExclusions_CodemodeInterlock(t *testing.T) {
-	guardTools := []sdk.ToolInfo{{Name: "ctx_search_digest", Description: "composite search [codemode-guard:v1]"}, {Name: "codemode"}}
-
-	t.Run("GuardPresent_KeepsCodemode", func(t *testing.T) {
-		ResetCodemodeGuardWarnOnce()
-		mgr := &mockToolManager{
-			activeTools: []string{"read", "codemode", "bash"},
-			allTools:    guardTools,
-		}
-		if _, err := EnforceToolExclusions(mgr, false); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if mgr.allCalls != 1 {
-			t.Errorf("GetAllTools calls = %d, want 1 (codemode active)", mgr.allCalls)
-		}
-		if len(mgr.setCalls) != 1 || !reflect.DeepEqual(mgr.setCalls[0], []string{"read", "codemode"}) {
-			t.Errorf("expected SetActiveTools([read codemode]), got %v", mgr.setCalls)
-		}
-	})
-
-	t.Run("NoCodemode_SkipsGetAllTools", func(t *testing.T) {
-		mgr := &mockToolManager{
-			activeTools: []string{"read", "edit", "bash"},
-			allErr:      errors.New("probe must never fire"),
-		}
-		if _, err := EnforceToolExclusions(mgr, false); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if mgr.allCalls != 0 {
-			t.Errorf("GetAllTools must not run without an active codemode, calls = %d", mgr.allCalls)
-		}
-		if len(mgr.setCalls) != 1 || !reflect.DeepEqual(mgr.setCalls[0], []string{"read", "edit"}) {
-			t.Errorf("expected SetActiveTools([read edit]), got %v", mgr.setCalls)
-		}
-	})
-
-	t.Run("GuardMissing_StripsCodemode_AndBaseExclusionsStillApply", func(t *testing.T) {
-		ResetCodemodeGuardWarnOnce()
-		mgr := &mockToolManager{
-			activeTools: []string{"read", "codemode", "bash", "jev_check"},
-			allTools:    []sdk.ToolInfo{{Name: "codemode"}}, // no ctx_search_digest
-		}
-		if _, err := EnforceToolExclusions(mgr, true); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := []string{"read"}
-		if len(mgr.setCalls) != 1 || !reflect.DeepEqual(mgr.setCalls[0], want) {
-			t.Errorf("expected SetActiveTools(%v) (codemode + base exclusions stripped), got %v", want, mgr.setCalls)
-		}
-	})
-
-	t.Run("GetAllToolsError_StillAppliesRegularExclusions", func(t *testing.T) {
-		ResetCodemodeGuardWarnOnce()
-		mgr := &mockToolManager{
-			activeTools: []string{"read", "codemode", "grep"},
-			allErr:      errors.New("host unreachable"),
-		}
-		if _, err := EnforceToolExclusions(mgr, false); err != nil {
-			t.Fatalf("GetAllTools failure must not abort enforcement, got error: %v", err)
-		}
-		want := []string{"read"}
-		if len(mgr.setCalls) != 1 || !reflect.DeepEqual(mgr.setCalls[0], want) {
-			t.Errorf("expected SetActiveTools(%v) on probe failure, got %v", want, mgr.setCalls)
-		}
-	})
-
-	// Adversarial credentials (oracle M-1): a same-named tool is not proof of
-	// the guard unless it is a non-TypeScript source carrying the
-	// [codemode-guard:v1] capability marker.
-	stripped := []struct {
-		name  string
-		tools []sdk.ToolInfo
-	}{
-		{
-			name: "TypeScriptPort_StripsCodemode",
-			tools: []sdk.ToolInfo{{
-				Name:        "ctx_search_digest",
-				Description: "composite search [codemode-guard:v1]",
-				SourceInfo:  sdk.SourceInfo{Path: "/root/.pig/agent/extensions/ctx-orchestrate.ts"},
-			}},
-		},
-		{
-			name:  "NoMarker_PreV1GoBuild_StripsCodemode",
-			tools: []sdk.ToolInfo{{Name: "ctx_search_digest", Description: "composite search, read-only"}},
-		},
-		{
-			name: "MarkerOnDifferentCasingTsPath_StillStripped",
-			tools: []sdk.ToolInfo{{
-				Name:        "ctx_search_digest",
-				Description: "[codemode-guard:v1]",
-				SourceInfo:  sdk.SourceInfo{Path: " /opt/ext/CTX-ORCHESTRATE.TS "},
-			}},
-		},
+// 4b. EnforceToolExclusions keeps codemode and native tools.
+func TestEnforceToolExclusions_KeepsCodemode(t *testing.T) {
+	mgr := &mockToolManager{
+		activeTools: []string{"read", "codemode", "bash"},
 	}
-	for _, tc := range stripped {
-		t.Run(tc.name, func(t *testing.T) {
-			ResetCodemodeGuardWarnOnce()
-			mgr := &mockToolManager{
-				activeTools: []string{"read", "codemode"},
-				allTools:    append(append([]sdk.ToolInfo{}, tc.tools...), sdk.ToolInfo{Name: "codemode"}),
-			}
-			if _, err := EnforceToolExclusions(mgr, false); err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if len(mgr.setCalls) != 1 || !reflect.DeepEqual(mgr.setCalls[0], []string{"read"}) {
-				t.Errorf("expected SetActiveTools([read]) (codemode stripped), got %v", mgr.setCalls)
-			}
-		})
+	if _, err := EnforceToolExclusions(mgr, false); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(mgr.setCalls) != 0 {
+		t.Errorf("expected no SetActiveTools call for main agent, got %v", mgr.setCalls)
 	}
 
-	t.Run("MarkerNonTsSource_KeepsCodemode", func(t *testing.T) {
-		ResetCodemodeGuardWarnOnce()
-		mgr := &mockToolManager{
-			activeTools: []string{"read", "codemode"},
-			allTools: []sdk.ToolInfo{
-				{
-					Name:        "ctx_search_digest",
-					Description: "composite search [codemode-guard:v1]",
-					SourceInfo:  sdk.SourceInfo{Path: "/root/.pig/agent/extensions/ctx-orchestrate"},
-				},
-				{Name: "codemode"},
-			},
-		}
-		if _, err := EnforceToolExclusions(mgr, false); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(mgr.setCalls) != 0 {
-			t.Errorf("a guard-capable tool must keep the active set unchanged, got SetActiveTools %v", mgr.setCalls)
-		}
-	})
-
-	t.Run("MarkerBesideTsLookalike_KeepsCodemode", func(t *testing.T) {
-		ResetCodemodeGuardWarnOnce()
-		mgr := &mockToolManager{
-			activeTools: []string{"read", "codemode"},
-			allTools: []sdk.ToolInfo{
-				{
-					Name:        "ctx_search_digest",
-					Description: "[codemode-guard:v1]",
-					SourceInfo:  sdk.SourceInfo{Path: "/ext/ctx-orchestrate.ts"},
-				},
-				{Name: "ctx_search_digest", Description: "guard v1 [codemode-guard:v1]"},
-				{Name: "codemode"},
-			},
-		}
-		if _, err := EnforceToolExclusions(mgr, false); err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(mgr.setCalls) != 0 {
-			t.Errorf("a later valid credential must satisfy the interlock, got SetActiveTools %v", mgr.setCalls)
-		}
-	})
+	mgrSub := &mockToolManager{
+		activeTools: []string{"read", "codemode", "bash", "jev_check"},
+	}
+	if _, err := EnforceToolExclusions(mgrSub, true); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"read", "codemode", "bash"}
+	if len(mgrSub.setCalls) != 1 || !reflect.DeepEqual(mgrSub.setCalls[0], want) {
+		t.Errorf("expected SetActiveTools(%v), got %v", want, mgrSub.setCalls)
+	}
 }
 
 // 5. System Prompt Sanitization Tests
@@ -1769,8 +1635,6 @@ func TestIsAgentRuntimeCmdline(t *testing.T) {
 		{"pi", true},
 		{"pig", true},
 		{"/root/.local/bin/pig --mode json", true},
-		{"/bin/ctxmode list", true},
-		{"ctxmode", true},
 		{"node /root/workspace/packages/pi-coding-agent/index.js", true},
 		{"node /bundle/cli.js", true},
 		{"claude", true},
@@ -1795,14 +1659,12 @@ func TestIsAgentRuntimeCmdline(t *testing.T) {
 // 7. Excluded Tools Accessor Tests
 func TestExcludedToolsAccessors(t *testing.T) {
 	tools := ExcludedTools()
-	for _, expected := range []string{"grep", "find", "ls", "bash"} {
-		if !tools[expected] {
-			t.Errorf("ExcludedTools missing %q: %v", expected, tools)
-		}
+	if len(tools) != 0 {
+		t.Errorf("ExcludedTools expected empty, got: %v", tools)
 	}
 	// Verify copy semantics: mutating the returned map does not affect internal state
-	tools["grep"] = false
-	if !ExcludedTools()["grep"] {
+	tools["grep"] = true
+	if ExcludedTools()["grep"] {
 		t.Errorf("ExcludedTools returned map is not a copy")
 	}
 

@@ -7,8 +7,7 @@ use (
 	./auto-continue
 	./cache-stats
 	./codegraph-go
-	./ctx-orchestrate
-	./ctxmode
+	./deliver-report
 	./exclude-tools-guard
 	./herdsman
 	./jev-gate
