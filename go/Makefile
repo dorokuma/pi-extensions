@@ -14,24 +14,7 @@ RETIRED_COMPONENTS := herdsman moshi-hooks pi-context-pruning ctxmode ctx-orches
 ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod)))
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
 
-# PIGSDK_LOCAL_PATCHES: 本地相对 staged SDK 的故意偏差（防御性守卫），格式
-# 为「相对路径:md5」。sdk-check 除这些文件及其声明的 md5 外，仍要求 go/pigsdk
-# 与 staged SDK 逐文件逐字节一致；改防御内容须同步更新此处 md5，删除防御须移除条目。
-# 声明的路径必须同时存在于 staged 与本地 md5 清单：staged 缺失即 FAIL，
-# 避免上游删文件被过期豁免掩盖。
-PIGSDK_LOCAL_PATCHES := \
-	./context.go:e90606f4b873db36de583541439b0951 \
-	./mcp_extension_options.go:f5d88a9db0ec05f31d10946b99fe202c
-
-# PIGSDK_META_FILES: 非代码元数据文件，豁免 sdk-check 的逐字节比对（两侧 find
-# 均排除）。README.md 历史上已豁免；CHANGELOG.md 由本仓 VERSIONING.md 要求放在
-# 模块目录，属于本地发布元数据而非 SDK 代码，staged 侧不携带，故豁免。
-PIGSDK_META_FILES := \
-	./README.md \
-	./CHANGELOG.md
-PIGSDK_META_FIND := $(foreach f,$(PIGSDK_META_FILES),! -path "$(f)")
-
-.PHONY: all build test vet fmt-check check sdk-check install-test examples-smoke examples-run help
+.PHONY: all build test vet fmt-check check sdk-link install-test examples-smoke examples-run help
 
 all: help
 
@@ -41,14 +24,37 @@ help:
 	@echo "  test            - Run tests across root module and all component modules"
 	@echo "  vet             - Run static analysis on root module and all component modules"
 	@echo "  fmt-check       - Verify gofmt cleanliness of root module and all component modules"
-	@echo "  check           - fmt-check + sdk-check + vet + build + test"
-	@echo "  sdk-check       - Compare local pigsdk against staged PiG SDK md5sum (plus declared local patches)"
+	@echo "  check           - fmt-check + sdk-link + vet + build + test"
+	@echo "  sdk-link        - Symlink ./pigsdk to latest staged PiG SDK under $(PIG_HOME_DIR)/state/pigsdk"
 	@echo "  install-test    - Validate and install into isolated directory (PIG_ISOLATED_DIR)"
 	@echo "  examples-smoke  - Load examples/hello in PiG and call hello_ping (JSON output; makes one model call)"
 	@echo "  examples-run    - Same as examples-smoke, plain text output (makes one model call)"
 	@echo "  help            - Show this help message"
 
-build:
+sdk-link:
+	@staged=""; \
+	for d in "$(PIG_HOME_DIR)"/state/pigsdk/sdk-*; do \
+		[ -d "$$d" ] || continue; \
+		case "$$d" in \
+			*'*') continue ;; \
+		esac; \
+		[ -f "$$d/go.mod" ] || continue; \
+		if [ -z "$$staged" ] || [ "$$d" -nt "$$staged" ]; then \
+			staged="$$d"; \
+		fi; \
+	done; \
+	if [ -z "$$staged" ] || [ ! -d "$$staged" ]; then \
+		echo "FAILED: staged PiG SDK not found under $(PIG_HOME_DIR)/state/pigsdk (run pig once to stage it)" >&2; \
+		exit 1; \
+	fi; \
+	if [ -e pigsdk ] && [ ! -L pigsdk ]; then \
+		echo "FAILED: ./pigsdk exists and is not a symlink; remove it first" >&2; \
+		exit 1; \
+	fi; \
+	ln -sfn "$$staged" pigsdk; \
+	echo "OK: pigsdk -> $$staged"
+
+build: sdk-link
 	@echo "==> [root module] go build ./..."
 	@go build ./... || { echo "FAILED: ." >&2; exit 1; }
 	@for dir in $(COMPONENTS); do \
@@ -56,7 +62,7 @@ build:
 		(cd "$$dir" && go build ./...) || { echo "FAILED: $$dir" >&2; exit 1; }; \
 	done
 
-test:
+test: sdk-link
 	@echo "==> [root module] env -u PIG_EXT_HOST_INFO go test ./..."
 	@env -u PIG_EXT_HOST_INFO go test ./... || { echo "FAILED: ." >&2; exit 1; }
 	@for dir in $(COMPONENTS); do \
@@ -64,7 +70,7 @@ test:
 		(cd "$$dir" && env -u PIG_EXT_HOST_INFO go test ./...) || { echo "FAILED: $$dir" >&2; exit 1; }; \
 	done
 
-vet:
+vet: sdk-link
 	@echo "==> [root module] go vet ./..."
 	@go vet ./... || { echo "FAILED: ." >&2; exit 1; }
 	@for dir in $(COMPONENTS); do \
@@ -89,7 +95,7 @@ fmt-check:
 	done
 	@echo "gofmt clean"
 
-check: fmt-check sdk-check vet build
+check: fmt-check sdk-link vet build
 	@echo "==> [root module] env -u PIG_EXT_HOST_INFO go test -p 2 -count=1 ./..."
 	@env -u PIG_EXT_HOST_INFO go test -p 2 -count=1 ./... || { echo "FAILED: ." >&2; exit 1; }
 	@for dir in $(COMPONENTS); do \
@@ -97,54 +103,6 @@ check: fmt-check sdk-check vet build
 		(cd "$$dir" && env -u PIG_EXT_HOST_INFO go test -p 2 -count=1 ./...) || { echo "FAILED: $$dir" >&2; exit 1; }; \
 	done
 	@echo "OK: go check passed"
-
-sdk-check:
-	@tmpdir=$$(mktemp -d /tmp/sdk-check.XXXXXX); \
-	trap 'rm -rf "$$tmpdir"' 0 1 2 15; \
-	staged=""; \
-	for d in "$(PIG_HOME_DIR)"/state/pigsdk/sdk-*; do \
-		[ -d "$$d" ] || continue; \
-		case "$$d" in \
-			*'*') continue ;; \
-		esac; \
-		[ -f "$$d/go.mod" ] || continue; \
-		if [ -z "$$staged" ] || [ "$$d" -nt "$$staged" ]; then \
-			staged="$$d"; \
-		fi; \
-	done; \
-	if [ -z "$$staged" ] || [ ! -d "$$staged" ]; then \
-		echo "SKIP: staged SDK not found under $(PIG_HOME_DIR)/state/pigsdk"; \
-		exit 0; \
-	fi; \
-	echo "Checking pigsdk against staged SDK: $$staged"; \
-	(cd "$$staged" && find . -type f $(PIGSDK_META_FIND) -exec md5sum {} + | sort -k2) > "$$tmpdir/staged.md5"; \
-	(cd pigsdk && find . -type f $(PIGSDK_META_FIND) -exec md5sum {} + | sort -k2) > "$$tmpdir/local.md5"; \
-	patch_paths=""; \
-	for entry in $(PIGSDK_LOCAL_PATCHES); do \
-		patch_paths="$$patch_paths $${entry%%:*}"; \
-	done; \
-	for file in staged local; do \
-		awk -v paths="$$patch_paths" '{p=" " paths " "; if (index(p, " " $$2 " ")) next; print}' "$$tmpdir/$$file.md5" > "$$tmpdir/$$file.core" || { echo "FAILED: filtering $$file.md5" >&2; exit 1; }; \
-	done; \
-	if ! diff -u "$$tmpdir/staged.core" "$$tmpdir/local.core"; then \
-		echo "FAILED: pigsdk differs from staged SDK ($$staged)" >&2; \
-		exit 1; \
-	fi; \
-	for entry in $(PIGSDK_LOCAL_PATCHES); do \
-		path=$${entry%%:*}; want=$${entry##*:}; \
-		if ! awk -v p="$$path" '$$2 == p {found=1} END {exit !found}' "$$tmpdir/staged.md5"; then \
-			echo "FAILED: declared patch $$path absent from staged SDK (stale PIGSDK_LOCAL_PATCHES entry; remove it or re-sync staged)" >&2; \
-			exit 1; \
-		fi; \
-		line=$$(awk -v p="$$path" '$$2 == p {print; exit}' "$$tmpdir/local.md5"); \
-		got=$${line%% *}; \
-		if [ "$$got" != "$$want" ]; then \
-			echo "FAILED: local patch $$path md5=$${got:-MISSING}, want $$want (re-sync staged or update PIGSDK_LOCAL_PATCHES)" >&2; \
-			exit 1; \
-		fi; \
-		echo "PATCH OK: $$path ($$want)"; \
-	done; \
-	echo "OK: pigsdk matches staged SDK ($$staged) plus declared local patches"
 
 install-test:
 	@if [ "$$(realpath -m "$(PIG_ISOLATED_DIR)")" = "$$(realpath -m "/root/.pi/agent")" ] || [ "$(PIG_ISOLATED_DIR)" = "/root/.pi/agent" ]; then \

@@ -43,3 +43,6 @@ Thumbs.db
 
 # codegraph-go 审查时在仓库根生成的本地索引，不入库、不污染 git status。
 .codegraph/
+
+# 本地 staged PiG SDK 软链（由 go/Makefile 的 sdk-link 自动指向 $PIG_HOME/state/pigsdk/sdk-*）
+go/pigsdk

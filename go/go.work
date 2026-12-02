@@ -21,7 +21,6 @@ use (
 	./pi-tinyfish
 	./pi-vcc
 	./pigsdk
-	./pigsdk-regress
 	./rpiv-ask-user-question
 	./verifier-expect-fail
 )
