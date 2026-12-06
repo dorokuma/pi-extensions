@@ -13,8 +13,10 @@ PIG_ISOLATED_DIR ?= $(PIG_HOME_DIR)/agent
 RETIRED_COMPONENTS := herdsman moshi-hooks pi-context-pruning ctxmode ctx-orchestrate
 ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod)))
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
+ACTIVE_TOP_COMPONENTS := $(filter-out pigsdk $(RETIRED_COMPONENTS),$(patsubst %/go.mod,%,$(wildcard */go.mod)))
+MOD_GUARD_FILES := $(filter-out pigsdk/% jev-gate/cmd/jev-mcp/go.mod,$(sort $(wildcard */go.mod */*/go.mod */*/*/go.mod)))
 
-.PHONY: all build test vet fmt-check check sdk-link install-test examples-smoke examples-run help
+.PHONY: all build test vet fmt-check mod-guard check sdk-link install-test examples-smoke examples-run help
 
 all: help
 
@@ -24,7 +26,8 @@ help:
 	@echo "  test            - Run tests across root module and all component modules"
 	@echo "  vet             - Run static analysis on root module and all component modules"
 	@echo "  fmt-check       - Verify gofmt cleanliness of root module and all component modules"
-	@echo "  check           - fmt-check + sdk-link + vet + build + test"
+	@echo "  mod-guard       - Guard go.mod against SDK replace directives and verify go.work consistency"
+	@echo "  check           - mod-guard + fmt-check + sdk-link + vet + build + test"
 	@echo "  sdk-link        - Symlink ./pigsdk to latest staged PiG SDK under $(PIG_HOME_DIR)/state/pigsdk"
 	@echo "  install-test    - Validate and install into isolated directory (PIG_ISOLATED_DIR)"
 	@echo "  examples-smoke  - Load examples/hello in PiG and call hello_ping (JSON output; makes one model call)"
@@ -95,7 +98,49 @@ fmt-check:
 	done
 	@echo "gofmt clean"
 
-check: fmt-check sdk-link vet build
+mod-guard:
+	@for m in $(MOD_GUARD_FILES); do \
+		out=$$(GOWORK=off go mod edit -json "$$m") || { echo "FAILED: mod-guard could not parse $$m" >&2; exit 1; }; \
+		if ! printf '%s\n' "$$out" | awk ' \
+			BEGIN { in_replace = 0; in_old = 0; bad = 0 } \
+			/^\t"Replace": \[/ { in_replace = 1; next } \
+			in_replace && /^\t\]/ { in_replace = 0; in_old = 0; next } \
+			in_replace && /"Old": \{/ { in_old = 1; next } \
+			in_old && /\}/ { in_old = 0; next } \
+			in_old && /"Path": "github\.com\/MichaelKinsy\/PiG\/extensions\/sdk"/ { bad = 1 } \
+			END { exit bad }'; then \
+			echo "FAILED: $$m must not replace github.com/MichaelKinsy/PiG/extensions/sdk" >&2; \
+			exit 1; \
+		fi; \
+	done
+	@work_json=$$(GOWORK=off go work edit -json go.work) || { echo "FAILED: mod-guard could not parse go.work" >&2; exit 1; }; \
+	use_paths=$$(printf '%s\n' "$$work_json" | awk ' \
+		/^\t"Use": \[/ { in_use = 1; next } \
+		in_use && /^\t\]/ { in_use = 0; next } \
+		in_use && /"DiskPath":/ { \
+			s = $$0; sub(/^.*"DiskPath": "/, "", s); sub(/".*$$/, "", s); print s \
+		}'); \
+	norm_uses=""; \
+	for u in $$use_paths; do \
+		if [ "$$u" = "./pigsdk" ] || [ "$$u" = "pigsdk" ]; then \
+			continue; \
+		fi; \
+		if [ ! -d "$$u" ] || [ ! -f "$$u/go.mod" ]; then \
+			echo "FAILED: go.work use path missing go.mod: $$u" >&2; \
+			exit 1; \
+		fi; \
+		norm=$${u#./}; \
+		norm_uses="$$norm_uses$$norm\n"; \
+	done; \
+	for c in $(ACTIVE_TOP_COMPONENTS); do \
+		if ! printf '%b' "$$norm_uses" | grep -qxF "$$c"; then \
+			echo "FAILED: active component $$c ($$c/go.mod) is not listed in go/go.work" >&2; \
+			exit 1; \
+		fi; \
+	done
+	@echo "OK: mod-guard passed"
+
+check: mod-guard fmt-check sdk-link vet build
 	@echo "==> [root module] env -u PIG_EXT_HOST_INFO go test -p 2 -count=1 ./..."
 	@env -u PIG_EXT_HOST_INFO go test -p 2 -count=1 ./... || { echo "FAILED: ." >&2; exit 1; }
 	@for dir in $(COMPONENTS); do \

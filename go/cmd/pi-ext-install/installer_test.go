@@ -501,3 +501,80 @@ func TestAuditUnregisteredKindsAndUpstreamFailureWarn(t *testing.T) {
 		t.Fatalf("federated failure handling wrong: rc=%d out=%s err=%s", rcFed, outFed, errFed)
 	}
 }
+
+func TestRealRegistryInvariants(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	repoRoot := ""
+	cur := wd
+	for i := 0; i < 6; i++ {
+		cand := filepath.Join(cur, "federated", "registry.json")
+		if isRegularNoFollow(cand) {
+			repoRoot = cur
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if repoRoot == "" {
+		t.Fatalf("could not locate repository root containing federated/registry.json from %s", wd)
+	}
+
+	reg, err := loadRegistry(filepath.Join(repoRoot, "federated", "registry.json"))
+	if err != nil {
+		t.Fatalf("load real registry: %v", err)
+	}
+
+	hasHerdrNeverWrite := false
+	for _, nw := range reg.NeverWrite {
+		if nw == "herdr-agent-state.ts" {
+			hasHerdrNeverWrite = true
+			break
+		}
+	}
+	if !hasHerdrNeverWrite {
+		t.Fatalf("registry neverWrite %v missing %q", reg.NeverWrite, "herdr-agent-state.ts")
+	}
+
+	hostedCount := 0
+	nativeCount := 0
+	for _, ext := range reg.Extensions {
+		switch ext.effectiveCategory() {
+		case "hosted":
+			hostedCount++
+			raw := ext.Authority.sourcePath()
+			if raw == "" {
+				t.Errorf("hosted %q: empty authority.sourcePath", ext.Name)
+				continue
+			}
+			rel := raw
+			if strings.HasPrefix(raw, legacyRepoRoot) {
+				rel = filepath.FromSlash(strings.TrimPrefix(raw, legacyRepoRoot))
+			} else if filepath.IsAbs(raw) {
+				t.Errorf("hosted %q: unexpected absolute sourcePath %q (expected prefix %q)", ext.Name, raw, legacyRepoRoot)
+				continue
+			}
+			inRepo := filepath.Join(repoRoot, rel)
+			if !isRegularNoFollow(inRepo) {
+				t.Errorf("hosted %q: sourcePath missing in repo: %s", ext.Name, inRepo)
+			}
+		case "native":
+			nativeCount++
+			goMod := filepath.Join(repoRoot, "go", ext.effectiveDestName(), "go.mod")
+			if !isRegularNoFollow(goMod) {
+				t.Errorf("native %q (destName=%q): missing go.mod at %s", ext.Name, ext.effectiveDestName(), goMod)
+			}
+		}
+	}
+	if hostedCount == 0 {
+		t.Fatal("expected at least one hosted entry in real registry.json")
+	}
+	if nativeCount == 0 {
+		t.Fatal("expected at least one native entry in real registry.json")
+	}
+}

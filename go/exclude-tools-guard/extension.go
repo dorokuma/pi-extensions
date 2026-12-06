@@ -3,7 +3,7 @@
 // Background & Motivation:
 // Global tool exclusion guard:
 // Ensures that in all sessions (interactive TUI, --print, -p, --mode json, RPC, session resume),
-// tools like grep, find, ls, bash are strictly excluded, enforcing use of CodeGraph, ctx_fs, and ctx_run.
+// Native tools (grep, find, ls, bash) are open for direct use; no tools are globally excluded.
 //
 // In subagent sessions (C1), additionally excludes main-agent dedicated tools jev_check and ask_user_question,
 // and clears main-agent dedicated APPEND_SYSTEM.md (<addendum> block):
