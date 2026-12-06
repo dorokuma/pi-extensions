@@ -10,7 +10,7 @@ import (
 // single-threaded and reads `runtime.<field>` directly; the port routes every
 // read through one of these helpers so the same code compiles under -race.
 //
-// Lock discipline (also in README "并发与锁纪律"):
+// Lock discipline (renderMu outside mu; never hold mu across host calls):
 //   - Every *Locked helper assumes the caller holds r.mu (read or write).
 //   - The non-Locked helpers take r.mu themselves for the duration of the read
 //     and must not be called from inside a critical section.

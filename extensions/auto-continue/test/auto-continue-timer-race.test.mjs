@@ -8,7 +8,7 @@
  * home）、假 env、假 scheduler。扩展内部的判定/取消逻辑一行不复制，用例只驱动
  * `session_start` / `agent_end` / `agent_settled` / `onTerminalInput` 这些真实入口。
  *
- * 用法（README『自检』同口径）：
+ * 用法（7 用例四相位计时器取消回归覆盖）：
  *   node --test extensions/auto-continue/test/auto-continue-timer-race.test.mjs
  *
  * 单线程事实：TS 扩展没有并行线程，ESC 与 timer 回调不会同时跑。用例覆盖的是两条

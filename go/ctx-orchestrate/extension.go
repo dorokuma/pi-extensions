@@ -20,7 +20,7 @@
 //   - TS returns {content:[{type:"text",text}], details, structuredContent, isError}
 //     → sdk.ToolResult{Content, Details, StructuredContent, IsError}.
 //
-// Differences from the TS version (and SDK gaps) are listed in README.md.
+// Uses PiG subprocess SDK equivalents in place of in-process TS host APIs.
 package ctxorchestrate
 
 import (

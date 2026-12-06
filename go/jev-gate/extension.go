@@ -28,8 +28,8 @@
 // the upstream Cloudflare Workers AI Clef classifier. Never send credentials or
 // unsanitised environment data.
 //
-// Differences from the TypeScript version and the PiG gap this port closes are
-// listed in README.md.
+// Unlike the TS version, subagent sessions clear the built-in typesafe
+// provider via the PiG SDK rather than relying on in-process TS hooks.
 package jevgate
 
 import (

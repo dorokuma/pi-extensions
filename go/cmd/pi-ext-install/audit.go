@@ -221,7 +221,7 @@ func (a *app) auditUnregisteredDest() {
 			case strings.Contains(base, ".bak-") || strings.HasSuffix(base, ".bak"):
 				bakCount++
 				kind = "historical backup"
-				detail = "WARN: UNREGISTERED — historical backup (frozen per AGENTS.md #6; not in registry)"
+				detail = "WARN: UNREGISTERED — historical backup (frozen; not in registry)"
 			case strings.HasSuffix(strings.ToLower(base), ".ts"):
 				topTSCount++
 				tsList = append(tsList, base)

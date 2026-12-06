@@ -63,8 +63,8 @@ func messageMap(value any) map[string]any {
 
 // Extension builds the auto-continue extension for PiG.
 //
-// Hook-for-hook mapping onto the TS default export
-// (auto-continue.ts:632-1155) is documented in README.md.
+// Wires the session, agent, compaction and shutdown hooks corresponding to the
+// TS default export (auto-continue.ts:632-1155).
 func Extension() *sdk.Extension {
 	e := sdk.New(LogName)
 	state := NewState(Options{})

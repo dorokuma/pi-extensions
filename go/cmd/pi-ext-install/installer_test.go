@@ -501,3 +501,155 @@ func TestAuditUnregisteredKindsAndUpstreamFailureWarn(t *testing.T) {
 		t.Fatalf("federated failure handling wrong: rc=%d out=%s err=%s", rcFed, outFed, errFed)
 	}
 }
+
+func TestRealRegistryInvariants(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	repoRoot := ""
+	cur := wd
+	for i := 0; i < 6; i++ {
+		cand := filepath.Join(cur, "federated", "registry.json")
+		if isRegularNoFollow(cand) {
+			repoRoot = cur
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if repoRoot == "" {
+		t.Fatalf("could not locate repository root containing federated/registry.json from %s", wd)
+	}
+
+	reg, err := loadRegistry(filepath.Join(repoRoot, "federated", "registry.json"))
+	if err != nil {
+		t.Fatalf("load real registry: %v", err)
+	}
+
+	hasHerdrNeverWrite := false
+	for _, nw := range reg.NeverWrite {
+		if nw == "herdr-agent-state.ts" {
+			hasHerdrNeverWrite = true
+			break
+		}
+	}
+	if !hasHerdrNeverWrite {
+		t.Fatalf("registry neverWrite %v missing %q", reg.NeverWrite, "herdr-agent-state.ts")
+	}
+
+	hostedCount := 0
+	nativeCount := 0
+	nativeDestNames := make(map[string]bool)
+	for _, ext := range reg.Extensions {
+		switch ext.effectiveCategory() {
+		case "hosted":
+			hostedCount++
+			raw := ext.Authority.sourcePath()
+			if raw == "" {
+				t.Errorf("hosted %q: empty authority.sourcePath", ext.Name)
+				continue
+			}
+			rel := raw
+			if strings.HasPrefix(raw, legacyRepoRoot) {
+				rel = filepath.FromSlash(strings.TrimPrefix(raw, legacyRepoRoot))
+			} else if filepath.IsAbs(raw) {
+				t.Errorf("hosted %q: unexpected absolute sourcePath %q (expected prefix %q)", ext.Name, raw, legacyRepoRoot)
+				continue
+			}
+			inRepo := filepath.Join(repoRoot, rel)
+			if !isRegularNoFollow(inRepo) {
+				t.Errorf("hosted %q: sourcePath missing in repo: %s", ext.Name, inRepo)
+			}
+		case "native":
+			nativeCount++
+			destName := ext.effectiveDestName()
+			nativeDestNames[destName] = true
+			goMod := filepath.Join(repoRoot, "go", destName, "go.mod")
+			if !isRegularNoFollow(goMod) {
+				t.Errorf("native %q (destName=%q): missing go.mod at %s", ext.Name, destName, goMod)
+			}
+		}
+	}
+	if hostedCount == 0 {
+		t.Fatal("expected at least one hosted entry in real registry.json")
+	}
+	if nativeCount == 0 {
+		t.Fatal("expected at least one native entry in real registry.json")
+	}
+
+	retiredComponents := parseMakefileRetiredComponents(t, filepath.Join(repoRoot, "go", "Makefile"))
+	nonExtensionDirs := map[string]bool{
+		"pigsdk":               true,
+		"verifier-expect-fail": true,
+	}
+	// 已知存量未登记豁免：go/deliver-report 为 commit 55b3331 引入的存量漂移，
+	// 待后续登记进 federated/registry.json 后立即移除此项豁免。
+	knownUnregisteredExtensions := map[string]bool{
+		"deliver-report": true,
+	}
+	goModPaths, err := filepath.Glob(filepath.Join(repoRoot, "go", "*", "go.mod"))
+	if err != nil {
+		t.Fatalf("glob go/*/go.mod: %v", err)
+	}
+	if len(goModPaths) == 0 {
+		t.Fatalf("expected at least one go/*/go.mod under %s", repoRoot)
+	}
+	for _, goMod := range goModPaths {
+		dirName := filepath.Base(filepath.Dir(goMod))
+		if retiredComponents[dirName] || nonExtensionDirs[dirName] {
+			continue
+		}
+		if knownUnregisteredExtensions[dirName] {
+			if nativeDestNames[dirName] {
+				t.Errorf("go/%s is now registered in federated/registry.json; remove it from knownUnregisteredExtensions", dirName)
+			}
+			continue
+		}
+		if !nativeDestNames[dirName] {
+			t.Errorf("active Go extension directory go/%s is missing a matching native entry (destName=%q) in federated/registry.json", dirName, dirName)
+		}
+	}
+}
+
+func parseMakefileRetiredComponents(t *testing.T, makefilePath string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(makefilePath)
+	if err != nil {
+		t.Fatalf("read %s: %v", makefilePath, err)
+	}
+	retired := make(map[string]bool)
+	found := false
+	lines := strings.Split(string(data), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "RETIRED_COMPONENTS") {
+			continue
+		}
+		idx := strings.Index(line, "=")
+		if idx < 0 {
+			continue
+		}
+		found = true
+		val := line[idx+1:]
+		for strings.HasSuffix(strings.TrimRight(val, " \t"), "\\") && i+1 < len(lines) {
+			val = strings.TrimSuffix(strings.TrimRight(val, " \t"), "\\")
+			i++
+			val += " " + lines[i]
+		}
+		if hash := strings.IndexByte(val, '#'); hash >= 0 {
+			val = val[:hash]
+		}
+		for _, name := range strings.Fields(val) {
+			retired[name] = true
+		}
+		break
+	}
+	if !found {
+		t.Fatalf("RETIRED_COMPONENTS not found in %s", makefilePath)
+	}
+	return retired
+}

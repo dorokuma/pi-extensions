@@ -8,8 +8,8 @@
 // every failure path is silent, every envelope is delivered in order, and the
 // session_shutdown handler still waits up to one second for the queue to drain.
 //
-// Line-for-line mapping to the source, and the few places where the PiG SDK has
-// no equivalent host accessor, are documented in README.md.
+// Guards each SDK accessor against stale sessions so missing host fields
+// degrade cleanly to empty strings without interrupting the turn.
 package moshihooks
 
 import (

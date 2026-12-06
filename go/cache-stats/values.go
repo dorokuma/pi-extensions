@@ -12,8 +12,8 @@ import (
 // from what the handler receives. The walker therefore visits a plain map's
 // keys in sorted order and keeps true insertion order for the ordered object
 // the SDK also exposes (sdk.OrderedObject), which the tests use to reproduce
-// the TS `Object.keys` order and prove the fingerprint is order-sensitive.
-// See README.md, "TS -> Go 差异".
+// the TS `Object.keys` order and prove the fingerprint is order-sensitive
+// (Go maps do not preserve insertion order, unlike TS objects).
 
 // jsonObject is a JSON object the walker can enumerate: lookup reads one own
 // property, keys returns the property names in the order the walker hashes

@@ -13,8 +13,7 @@ import (
 // message renderer receives `(ctx, message, options, width)` and answers with
 // terminal lines. The port therefore keeps the TS text assembly (heading, row
 // per visible outcome, omission line) and returns the rendered lines, with the
-// Box padding/bg callback applied to each line. Differences from the TS are
-// listed in README.md.
+// Box padding/bg callback applied to each line (replacing TS Box/Text trees).
 
 // CollapsedAgentUpdateLimit mirrors COLLAPSED_AGENT_UPDATE_LIMIT: how many
 // outcome rows a collapsed card shows before the omission line.

@@ -10,8 +10,8 @@
 // system/developer/instructions/tools prefix of each provider request against
 // the previous one for the same scope.
 //
-// The mapping to the TypeScript source and the places where the PiG SDK has no
-// equivalent host accessor are documented in README.md.
+// Mirrors the TypeScript extension's lifecycle and adapts host accessors to
+// the available PiG SDK surfaces.
 package cachestats
 
 import (

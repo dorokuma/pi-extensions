@@ -37,7 +37,7 @@ import (
 )
 
 // version is injected at build time via -ldflags "-X main.version=X.Y.Z"
-// (see VERSIONING.md); the source default is "dev".
+// (SemVer); the source default is "dev".
 var version = "dev"
 
 // ---------------------------------------------------------------------------

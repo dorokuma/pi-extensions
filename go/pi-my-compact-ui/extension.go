@@ -28,7 +28,7 @@ func Extension() *sdk.Extension {
 // drive the wiring without a live host connection.
 //
 // It is the factory a generated PiG runner calls, and it is where the port
-// reaches the host surfaces PLAN.md §4 names: setFooter / onTerminalInput /
+// adapts the TS host surfaces: setFooter / onTerminalInput /
 // registerToolRenderer become SetWidgetRenderer + OnTerminalInput (wired at
 // session_start) and ext.ToolRenderer (wired here).
 func NewExtension() *sdk.Extension {
@@ -53,7 +53,7 @@ func NewExtension() *sdk.Extension {
 	// the upstream #384 hook).
 	e.MarkdownTransformer(transformMarkdownFunc)
 
-	// PLAN.md §4: registerToolRenderer. The resolver hands every tool card the
+	// registerToolRenderer equivalent: the resolver hands every tool card the
 	// compact one-line format the group uses, so a PiG subprocess session draws
 	// the same tree/row UI the TS prototype patch produces in-process.
 	r.installToolRenderer(e)
@@ -415,7 +415,7 @@ func asBool(value any) bool {
 	return ok && flag
 }
 
-// ── tool renderer (PLAN.md §4 registerToolRenderer) ─────────────────────────
+// ── tool renderer (registerToolRenderer equivalent) ─────────────────────────
 
 // installToolRenderer registers the compact tool-card renderer. It draws the
 // same one-line row (and the same status, elapsed time and summary) that

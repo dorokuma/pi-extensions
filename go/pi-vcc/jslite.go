@@ -9,8 +9,8 @@
 //     tells the model to recall this task's original instructions after every
 //     compaction (format.go).
 //
-// Behaviour parity notes for every deliberate deviation live in README.md; the
-// port's own tests pin both TS behaviour and those deviations.
+// The port's own tests pin both exact TS parity and the few deliberate
+// Go-specific deviations (deterministic key sorting and PiG config resolution).
 package pivcc
 
 import (

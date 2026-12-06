@@ -1,6 +1,6 @@
 # Changelog
 
-本文件记录 `github.com/dorokuma/pi-extensions/go/pi-emphasis` 的版本变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循仓库根目录 [VERSIONING.md](../../VERSIONING.md)。
+本文件记录 `github.com/dorokuma/pi-extensions/go/pi-emphasis` 的版本变更，格式遵循 [Keep a Changelog](https://keepachangelog.com/)，发版规范遵循仓库根目录 [AGENTS.md](../../AGENTS.md)。
 
 ## [Unreleased]
 

@@ -3,7 +3,7 @@
 // Background & Motivation:
 // Global tool exclusion guard:
 // Ensures that in all sessions (interactive TUI, --print, -p, --mode json, RPC, session resume),
-// tools like grep, find, ls, bash are strictly excluded, enforcing use of CodeGraph, ctx_fs, and ctx_run.
+// Native tools (grep, find, ls, bash) are open for direct use; no tools are globally excluded.
 //
 // In subagent sessions (C1), additionally excludes main-agent dedicated tools jev_check and ask_user_question,
 // and clears main-agent dedicated APPEND_SYSTEM.md (<addendum> block):
@@ -125,7 +125,7 @@ func SubagentExcludedTools() map[string]bool {
 // ===== TOOL FILTERING =====
 
 // FilterActiveTools filters active tool names according to whether the session is a subagent.
-// Main agent excludes: grep, find, ls, bash.
+// Main agent excludes nothing beyond excludedTools (currently empty; native grep, find, ls, bash remain available).
 // Subagent additionally excludes: jev_check, ask_user_question.
 // Preserves the original ordering of remaining tools ("only removes, never adds").
 // Returns the filtered list and a boolean indicating whether the active list changed.

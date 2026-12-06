@@ -381,7 +381,7 @@ func (r *runtimeState) openCustomOverlay(comp remoteComponent, widthPercent, max
 	// Fire-and-forget like TS's un-awaited ctx.ui.custom(...). A synchronous
 	// wait here from OnTerminalInput deadlocks the host input ticket: the pump
 	// waits for the terminal_input verdict, Custom waits for Done, and keys
-	// never reach the overlay (see report2.md).
+	// never reach the overlay.
 	go func() {
 		defer func() { _ = recover() }()
 		_, _ = ui.custom(factory, options)
