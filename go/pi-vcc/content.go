@@ -290,9 +290,9 @@ func escapeRegexp(s string) string {
 
 // sortedKeys returns a map's keys in sorted order. The TS original reads
 // `Object.keys`, whose order is insertion order for string keys; this port
-// sorts instead, because a Go map has no insertion order. It is noted as a
-// deviation in README.md and only reaches output where the TS order is itself
-// unspecified-looking (tool argument names).
+// sorts instead, because a Go map has no insertion order. This deterministic
+// deviation only reaches output where the TS order is unspecified
+// (tool argument names).
 func sortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for key := range m {

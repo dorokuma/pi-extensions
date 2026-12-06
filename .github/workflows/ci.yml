@@ -27,3 +27,6 @@ jobs:
         # via a local symlink to $PIG_HOME/state/pigsdk/sdk-* staged by PiG;
         # full `make check` runs locally on hosts with PiG installed.
         run: make install-check
+
+      - name: Run Go module/workspace guard (make -C go mod-guard)
+        run: make -C go mod-guard

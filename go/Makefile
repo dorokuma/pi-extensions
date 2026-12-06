@@ -14,7 +14,13 @@ RETIRED_COMPONENTS := herdsman moshi-hooks pi-context-pruning ctxmode ctx-orches
 ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod)))
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
 ACTIVE_TOP_COMPONENTS := $(filter-out pigsdk $(RETIRED_COMPONENTS),$(patsubst %/go.mod,%,$(wildcard */go.mod)))
+# Exclude pigsdk/% (staged PiG SDK itself) and jev-gate/cmd/jev-mcp/go.mod
+# (standalone CLI entrypoint built outside PiG, requiring sibling replace
+# directives for jev-gate and ../../../pigsdk).
 MOD_GUARD_FILES := $(filter-out pigsdk/% jev-gate/cmd/jev-mcp/go.mod,$(sort $(wildcard */go.mod */*/go.mod */*/*/go.mod)))
+# Shared awk check rejecting any Replace entry for PiG's SDK in `go mod edit -json`
+# and `go work edit -json` outputs.
+SDK_REPLACE_AWK := 'BEGIN { in_replace = 0; in_old = 0; bad = 0 } /^\t"Replace": \[/ { in_replace = 1; next } in_replace && /^\t\]/ { in_replace = 0; in_old = 0; next } in_replace && /"Old": \{/ { in_old = 1; next } in_old && /\}/ { in_old = 0; next } in_old && /"Path": "github\.com\/MichaelKinsy\/PiG\/extensions\/sdk"/ { bad = 1 } END { exit bad }'
 
 .PHONY: all build test vet fmt-check mod-guard check sdk-link install-test examples-smoke examples-run help
 
@@ -101,19 +107,16 @@ fmt-check:
 mod-guard:
 	@for m in $(MOD_GUARD_FILES); do \
 		out=$$(GOWORK=off go mod edit -json "$$m") || { echo "FAILED: mod-guard could not parse $$m" >&2; exit 1; }; \
-		if ! printf '%s\n' "$$out" | awk ' \
-			BEGIN { in_replace = 0; in_old = 0; bad = 0 } \
-			/^\t"Replace": \[/ { in_replace = 1; next } \
-			in_replace && /^\t\]/ { in_replace = 0; in_old = 0; next } \
-			in_replace && /"Old": \{/ { in_old = 1; next } \
-			in_old && /\}/ { in_old = 0; next } \
-			in_old && /"Path": "github\.com\/MichaelKinsy\/PiG\/extensions\/sdk"/ { bad = 1 } \
-			END { exit bad }'; then \
+		if ! printf '%s\n' "$$out" | awk $(SDK_REPLACE_AWK); then \
 			echo "FAILED: $$m must not replace github.com/MichaelKinsy/PiG/extensions/sdk" >&2; \
 			exit 1; \
 		fi; \
 	done
 	@work_json=$$(GOWORK=off go work edit -json go.work) || { echo "FAILED: mod-guard could not parse go.work" >&2; exit 1; }; \
+	if ! printf '%s\n' "$$work_json" | awk $(SDK_REPLACE_AWK); then \
+		echo "FAILED: go.work must not replace github.com/MichaelKinsy/PiG/extensions/sdk" >&2; \
+		exit 1; \
+	fi; \
 	use_paths=$$(printf '%s\n' "$$work_json" | awk ' \
 		/^\t"Use": \[/ { in_use = 1; next } \
 		in_use && /^\t\]/ { in_use = 0; next } \

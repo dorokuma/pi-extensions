@@ -592,7 +592,7 @@ func TestDocumentedDeviations_U2028(t *testing.T) {
 // ============================================================================
 //
 // 所有期望值均由直接运行 TS 权威源（extensions/no-tables/src/no-tables.ts，node）
-// 产出，不是手写推导；对比方法见 README「CRLF / CR 行终止符对齐」。
+// 产出，不是手写推导（在 node 下运行 ConvertUnsupportedMarkdown(ConvertTables(input)) 比对）。
 
 func pipeline(s string) string {
 	return notables.ConvertUnsupportedMarkdown(notables.ConvertTables(s))
@@ -699,7 +699,7 @@ func TestLineTerminatorParity_RuleCoverage(t *testing.T) {
 }
 
 func TestDocumentedDeviations_U2028U2029(t *testing.T) {
-	// 仍需文档化、不计划修的 U+2028 / U+2029 分歧（README 条目 6、8）。
+	// 刻意保留、不计划修的 U+2028 / U+2029 分歧（Go 按行分割语义不同于 JS String.prototype.split）。
 	tests := []struct {
 		name  string
 		input string

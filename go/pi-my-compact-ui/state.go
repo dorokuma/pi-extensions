@@ -10,7 +10,7 @@ import "sync"
 var installedCounter int
 
 // runtimeState is the port of createRuntimeState (L9-46). Every field name
-// keeps the TS name so the mapping in README.md is mechanical.
+// keeps the TS name for direct one-to-one parity with the TS source.
 //
 // Locking model (the TS original is single-threaded, Go is not):
 //   - mu guards the state itself: the maps/sets/slices the event handlers
@@ -18,8 +18,9 @@ var installedCounter int
 //   - renderMu serialises every render, requestRender, timer tick and key
 //     handler that can call back into the host. It is acquired *outside* mu so
 //     a render can read the state and then call setWidget/requestRender
-//     without any view of these locks nesting the host call under mu (see
-//     README "并发与锁纪律"). Never call a host SDK method while holding mu.
+//     without any view of these locks nesting the host call under mu
+//     (lock discipline: renderMu outside mu; never hold mu across host calls).
+//     Never call a host SDK method while holding mu.
 type runtimeState struct {
 	mu sync.Mutex
 	// renderMu is the render/keypress serialisation lock described above.

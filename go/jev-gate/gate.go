@@ -395,7 +395,7 @@ func fmtProbs(lines []Line) string {
 
 // sortedKeys returns the keys of a probability map in a stable order. The TS
 // version keeps the upstream JSON order; Go maps have none, so the display order
-// is sorted here (documented in README.md, display-only).
+// is sorted here (display-only difference).
 func sortedKeys(probs map[string]float64) []string {
 	keys := make([]string, 0, len(probs))
 	for key := range probs {

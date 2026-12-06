@@ -7,7 +7,7 @@ import "sync"
 // subclasses and patches). PiG's SDK renders extensions in a subprocess: a
 // component tree cannot cross the wire, so the port keeps the exact rendering
 // and grouping logic in plain structs and hands the host only the strings each
-// component renders (see README "TS 进程内原型补丁与 PiG 子进程协议的边界").
+// component renders across the PiG subprocess boundary.
 
 // component is one node of the ported tree. Render is called at a fixed width
 // and returns the terminal lines; invalidate drops any cached render.

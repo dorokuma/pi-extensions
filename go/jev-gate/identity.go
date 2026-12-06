@@ -6,7 +6,7 @@ package jevgate
 // The extension-facing rules are the Go-family port of the TS
 // SUBAGENT-IDENTITY block that exclude-tools-guard.ts and jev-gate.ts share;
 // the MCP-facing rules mirror jev-mcp.mjs (token-boundary argv, interpreter
-// penetration, one-layer host cap). README.md lists where they differ.
+// penetration, one-layer host cap) and add Magpie Hub host-instance verification.
 //
 // A session is the main agent only when every positive proof holds; any proof
 // that is missing, unverifiable, failed or timed out resolves as subagent.

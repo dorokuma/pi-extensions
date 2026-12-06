@@ -8,7 +8,7 @@ import (
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 )
 
-// Version is the Go port's release, per ../../VERSIONING.md.
+// Version is the Go port's SemVer release.
 const Version = "0.1.1"
 
 // Extension is the factory a generated PiG runner calls (upstream's default

@@ -166,8 +166,8 @@ func DisplayLabel(kind SentinelKind) string {
 	return T("sentinel."+string(kind), meta.Label)
 }
 
-// LocaleDictionaries returns every loaded dictionary (tests and the README's
-// locale table use it).
+// LocaleDictionaries returns every loaded dictionary (used by tests to verify
+// locale coverage).
 func LocaleDictionaries() map[string]map[string]string {
 	return defaultLocales.mustLoad()
 }

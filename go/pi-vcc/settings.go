@@ -75,8 +75,8 @@ var settingsKeyOrder = []string{
 //
 // AgentDir() prefers PIG_EXT_HOST_INFO.agentDir (PiG extension host facts),
 // then $PI_CODING_AGENT_DIR / $PIG_CODING_AGENT_DIR / $PIG_HOME/agent, so an
-// isolated PiG run never reads or writes the production ~/.pi/agent file.
-// The resolution order is documented in README.md (差异 D1).
+// isolated PiG run never reads or writes the production ~/.pi/agent file
+// (resolution order is pinned by settings tests).
 func SettingsPath() string {
 	if custom := strings.TrimSpace(os.Getenv("PI_VCC_CONFIG_PATH")); custom != "" {
 		return custom
