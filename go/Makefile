@@ -15,12 +15,17 @@ ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod 
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
 ACTIVE_TOP_COMPONENTS := $(filter-out pigsdk $(RETIRED_COMPONENTS),$(patsubst %/go.mod,%,$(wildcard */go.mod)))
 # Exclude pigsdk/% (staged PiG SDK itself) and jev-gate/cmd/jev-mcp/go.mod
-# (standalone CLI entrypoint built outside PiG, requiring sibling replace
-# directives for jev-gate and ../../../pigsdk).
-MOD_GUARD_FILES := $(filter-out pigsdk/% jev-gate/cmd/jev-mcp/go.mod,$(sort $(wildcard */go.mod */*/go.mod */*/*/go.mod)))
+# (standalone CLI entrypoint checked separately below: if it replaces PiG SDK,
+# New.Path must equal ../../../pigsdk). Include root go.mod explicitly.
+MOD_GUARD_FILES := go.mod $(filter-out pigsdk/% jev-gate/cmd/jev-mcp/go.mod,$(sort $(wildcard */go.mod */*/go.mod */*/*/go.mod)))
 # Shared awk check rejecting any Replace entry for PiG's SDK in `go mod edit -json`
 # and `go work edit -json` outputs.
 SDK_REPLACE_AWK := 'BEGIN { in_replace = 0; in_old = 0; bad = 0 } /^\t"Replace": \[/ { in_replace = 1; next } in_replace && /^\t\]/ { in_replace = 0; in_old = 0; next } in_replace && /"Old": \{/ { in_old = 1; next } in_old && /\}/ { in_old = 0; next } in_old && /"Path": "github\.com\/MichaelKinsy\/PiG\/extensions\/sdk"/ { bad = 1 } END { exit bad }'
+# Reject any non-pigsdk go.work use module whose Module.Path declares PiG's SDK.
+SDK_MODULE_AWK := 'BEGIN { in_mod = 0; bad = 0 } /^\t"Module": \{/ { in_mod = 1; next } in_mod && /^\t\}/ { in_mod = 0; next } in_mod && /"Path": "github\.com\/MichaelKinsy\/PiG\/extensions\/sdk"/ { bad = 1 } END { exit bad }'
+# For jev-gate/cmd/jev-mcp/go.mod: allow non-SDK replaces, and if an SDK Replace
+# exists, require its New.Path to be strictly ../../../pigsdk.
+JEV_MCP_SDK_AWK := 'BEGIN { in_replace = 0; in_old = 0; in_new = 0; old_sdk = 0; new_path = ""; bad = 0 } /^\t"Replace": \[/ { in_replace = 1; next } in_replace && /^\t\]/ { in_replace = 0; next } in_replace && /^\t\t\{/ { old_sdk = 0; new_path = ""; next } in_replace && /^\t\t\}/ { if (old_sdk && new_path != "../../../pigsdk") bad = 1; next } in_replace && /^\t\t\t"Old": \{/ { in_old = 1; next } in_old && /^\t\t\t\}/ { in_old = 0; next } in_old && /"Path": "github\.com\/MichaelKinsy\/PiG\/extensions\/sdk"/ { old_sdk = 1; next } in_replace && /^\t\t\t"New": \{/ { in_new = 1; next } in_new && /^\t\t\t\}/ { in_new = 0; next } in_new && /"Path": "/ { s = $$0; sub(/^.*"Path": "/, "", s); sub(/".*$$/, "", s); new_path = s; next } END { exit bad }'
 
 .PHONY: all build test vet fmt-check mod-guard check sdk-link install-test examples-smoke examples-run help
 
@@ -112,6 +117,11 @@ mod-guard:
 			exit 1; \
 		fi; \
 	done
+	@jev_mcp_json=$$(GOWORK=off go mod edit -json jev-gate/cmd/jev-mcp/go.mod) || { echo "FAILED: mod-guard could not parse jev-gate/cmd/jev-mcp/go.mod" >&2; exit 1; }; \
+	if ! printf '%s\n' "$$jev_mcp_json" | awk $(JEV_MCP_SDK_AWK); then \
+		echo "FAILED: jev-gate/cmd/jev-mcp/go.mod SDK replace must target ../../../pigsdk" >&2; \
+		exit 1; \
+	fi
 	@work_json=$$(GOWORK=off go work edit -json go.work) || { echo "FAILED: mod-guard could not parse go.work" >&2; exit 1; }; \
 	if ! printf '%s\n' "$$work_json" | awk $(SDK_REPLACE_AWK); then \
 		echo "FAILED: go.work must not replace github.com/MichaelKinsy/PiG/extensions/sdk" >&2; \
@@ -123,18 +133,29 @@ mod-guard:
 		in_use && /"DiskPath":/ { \
 			s = $$0; sub(/^.*"DiskPath": "/, "", s); sub(/".*$$/, "", s); print s \
 		}'); \
+	has_pigsdk=0; \
 	norm_uses=""; \
 	for u in $$use_paths; do \
 		if [ "$$u" = "./pigsdk" ] || [ "$$u" = "pigsdk" ]; then \
+			has_pigsdk=1; \
 			continue; \
 		fi; \
 		if [ ! -d "$$u" ] || [ ! -f "$$u/go.mod" ]; then \
 			echo "FAILED: go.work use path missing go.mod: $$u" >&2; \
 			exit 1; \
 		fi; \
+		u_json=$$(GOWORK=off go mod edit -json "$$u/go.mod") || { echo "FAILED: mod-guard could not parse $$u/go.mod" >&2; exit 1; }; \
+		if ! printf '%s\n' "$$u_json" | awk $(SDK_MODULE_AWK); then \
+			echo "FAILED: go.work use path $$u must not declare module github.com/MichaelKinsy/PiG/extensions/sdk" >&2; \
+			exit 1; \
+		fi; \
 		norm=$${u#./}; \
 		norm_uses="$$norm_uses$$norm\n"; \
 	done; \
+	if [ "$$has_pigsdk" != "1" ]; then \
+		echo "FAILED: go.work must use ./pigsdk" >&2; \
+		exit 1; \
+	fi; \
 	for c in $(ACTIVE_TOP_COMPONENTS); do \
 		if ! printf '%b' "$$norm_uses" | grep -qxF "$$c"; then \
 			echo "FAILED: active component $$c ($$c/go.mod) is not listed in go/go.work" >&2; \
