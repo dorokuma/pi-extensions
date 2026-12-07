@@ -586,11 +586,6 @@ func TestRealRegistryInvariants(t *testing.T) {
 		"pigsdk":               true,
 		"verifier-expect-fail": true,
 	}
-	// 已知存量未登记豁免：go/deliver-report 为 commit 55b3331 引入的存量漂移，
-	// 待后续登记进 federated/registry.json 后立即移除此项豁免。
-	knownUnregisteredExtensions := map[string]bool{
-		"deliver-report": true,
-	}
 	goModPaths, err := filepath.Glob(filepath.Join(repoRoot, "go", "*", "go.mod"))
 	if err != nil {
 		t.Fatalf("glob go/*/go.mod: %v", err)
@@ -601,12 +596,6 @@ func TestRealRegistryInvariants(t *testing.T) {
 	for _, goMod := range goModPaths {
 		dirName := filepath.Base(filepath.Dir(goMod))
 		if retiredComponents[dirName] || nonExtensionDirs[dirName] {
-			continue
-		}
-		if knownUnregisteredExtensions[dirName] {
-			if nativeDestNames[dirName] {
-				t.Errorf("go/%s is now registered in federated/registry.json; remove it from knownUnregisteredExtensions", dirName)
-			}
 			continue
 		}
 		if !nativeDestNames[dirName] {

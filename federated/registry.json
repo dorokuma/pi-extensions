@@ -1,5 +1,5 @@
 {
-  "_comment": "联邦式 Pi 扩展注册表：本仓托管的 10 个 TS 扩展条目 + 真实加载入口 14 项（13 个原生 Go 扩展目录 + 1 个外部 moshi-hooks.ts）。install.sh 以此为唯一数据源驱动 --list/--all/--audit/级联。类别口径：hosted=本仓托管源、直接逐字节同步 TS；federated=源留宿主仓、本仓仅级联调用其 install.sh；external=带外托管（herdr/moshi-hook 外部工具生成）、只读巡检、绝不写；native=PiG 原生 Go 扩展（pig 直接加载 <destDir>/<name> 目录中的 go.mod，本仓源在 go/<name>；entryKind=go-module 无 destFile，install.sh 不做 TS 安装只读巡检）。原 TS 桥扩展已归档至 archive/（归档 tag 见仓内 tag 列表），不再属托管扩展。",
+  "_comment": "联邦式 Pi 扩展注册表：本仓托管的 10 个 TS 扩展条目 + 真实加载入口 15 项（14 个原生 Go 扩展目录 + 1 个外部 moshi-hooks.ts）。install.sh 以此为唯一数据源驱动 --list/--all/--audit/级联。类别口径：hosted=本仓托管源、直接逐字节同步 TS；federated=源留宿主仓、本仓仅级联调用其 install.sh；external=带外托管（herdr/moshi-hook 外部工具生成）、只读巡检、绝不写；native=PiG 原生 Go 扩展（pig 直接加载 <destDir>/<name> 目录中的 go.mod，本仓源在 go/<name>；entryKind=go-module 无 destFile，install.sh 不做 TS 安装只读巡检）。原 TS 桥扩展已归档至 archive/（归档 tag 见仓内 tag 列表），不再属托管扩展。",
   "schemaVersion": 1,
   "defaultDestDir": "/root/.pig/agent/extensions",
   "settingsJson": "/root/.pig/agent/settings.json",
@@ -394,6 +394,22 @@
       "authority": {
         "kind": "in-repo",
         "sourcePath": "/root/workspace/pi-extensions/go/rpiv-ask-user-question",
+        "hostRepo": null,
+        "installScript": null,
+        "installDestEnv": null
+      },
+      "note": "PiG 原生 Go 扩展（无对应 TS 条目，Go-only）"
+    },
+    {
+      "name": "deliver-report",
+      "category": "native",
+      "managed": "pig-native",
+      "entryKind": "go-module",
+      "destName": "deliver-report",
+      "targetPath": "/root/.pig/agent/extensions/deliver-report",
+      "authority": {
+        "kind": "in-repo",
+        "sourcePath": "/root/workspace/pi-extensions/go/deliver-report",
         "hostRepo": null,
         "installScript": null,
         "installDestEnv": null
