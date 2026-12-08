@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+### Changed
+
+- **放开原生基础工具**（`55b3331`）：清空全局 `excludedTools`，对主代理与子代理会话直接开放 `grep`、`find`、`ls`、`bash` 原生工具（子代理仍排除主代理专属的 `jev_check` 与 `ask_user_question`）。
+
+### Removed
+
+- **移除已退役 `codemode` 互锁策略与 `ctxmode` 进程名识别**（`55b3331`）：随 `ctxmode` / `ctx-orchestrate` 退役下线，移除 `EnforceToolExclusions` 中基于 `ctx_search_digest` 与 `[codemode-guard:v1]` 的 `codemode` 互锁探测及告警逻辑，并从 `IsAgentRuntimeCmdline` 移除 `ctxmode` 进程名匹配。
+
 ## [0.3.0] - 2026-11-24
 
 ### Added
@@ -33,6 +43,7 @@ Initial release. Go port of the `exclude-tools-guard` Pi extension: strips dispa
 
 - Support for herdr-core (`hc`) terminal identity verification: when `HERDR_PANE_ID` is empty and `HC_TERMINAL_ID` matches `^t[0-9a-z]+$`, queries `/run/user/0/herdr-core/default.sock` with JSON-RPC 2.0 `terminal.get` and verifies a live, top-level (`parent` is JSON `null`) terminal record with `pid > 0` before running process ancestry checks.
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.3.0...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.0...HEAD
+[0.4.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.3.0...go/exclude-tools-guard/v0.4.0
 [0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.2.0...go/exclude-tools-guard/v0.3.0
 [0.2.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.1.0...go/exclude-tools-guard/v0.2.0

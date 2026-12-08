@@ -1,4 +1,5 @@
 # AGENTS.md — pi-extensions
+档位：L1
 
 - 唯一数据源：`federated/registry.json`；严禁直写 live 目录 `/root/.pig/agent/extensions/`、历史冻结目录 `/root/.pi/agent/extensions/` 与 `herdr-agent-state.ts`。
 - 唯一门禁：`make check`（`install-check` + `go-check`）；分发同步走 `bash install.sh`。

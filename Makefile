@@ -26,7 +26,7 @@ install-check:
 	@cd go && GOWORK=off go test -race -count=1 ./cmd/pi-ext-install/... || exit $$?
 	@if command -v jq >/dev/null 2>&1; then \
 		echo "==> bash tests/install.test.sh (with prebuilt pi-ext-install)"; \
-		tmpbin=$$(mktemp /tmp/pi-ext-install.XXXXXX); \
+		tmpbin="$$(mktemp /tmp/pi-ext-install.XXXXXX)" || exit $$?; \
 		trap 'rm -f "$$tmpbin"' EXIT; \
 		(cd go && GOWORK=off go build -o "$$tmpbin" ./cmd/pi-ext-install) || exit $$?; \
 		PI_EXT_INSTALL_BIN="$$tmpbin" bash tests/install.test.sh || exit $$?; \
