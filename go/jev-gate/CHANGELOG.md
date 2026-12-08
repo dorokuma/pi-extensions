@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-08
+
+### Fixed
+
+- Cleaned up dangling `README.md` and `VERSIONING.md` references in package and symbol doc comments across `extension.go`, `gate.go`, `identity.go`, and `cmd/jev-mcp/main.go` (`19f097b`), inlining self-contained notes on PiG SDK subagent provider clearing, deterministic probability-key sorting, Magpie Hub host-instance verification, and SemVer `-ldflags` version injection.
+
 ## [0.5.0] - 2026-11-30
 
 ### Added
