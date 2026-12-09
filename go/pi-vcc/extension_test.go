@@ -19,7 +19,7 @@ import (
 
 // The assembly layer: everything index.ts, commands/*.ts and tools/recall.ts
 // wire together, driven over PiG's real length-prefixed IPC against a fake host
-// (the same approach as go/ctxmode/test_helpers_test.go's sdkHost).
+// (same fake-host wire harness pattern as go/rpiv-ask-user-question).
 //
 // TestMain also fences the settings path: pi-vcc scaffolds its config file at
 // load time, and no test may read or write the production

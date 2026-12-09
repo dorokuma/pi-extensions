@@ -890,7 +890,7 @@ func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
 	//    PIG_EXT_SOCKET_<NAME> per member and no PIG_EXT_SOCKET (packed_go.go:422, doc.go:11-12),
 	//    plus PIG_EXT_PACKED_CELL / PIG_EXT_ACTIVE_MEMBERS (packed_go.go:495-497). Here chain[0]
 	//    is the extension (or the packed-cell runner) and its agent-runtime ancestor
-	//    (pi/pig/ctxmode) is the host.
+	//    (pi/pig/claude) is the host.
 	// 2. Fused (D31) / in-process form: the extension factory runs inside the host process
 	//    itself via an in-memory pipe (inProcServe, host.go:3107) with none of those variables.
 	//    Here chain[0] is the host process.
@@ -932,7 +932,7 @@ func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
 		return failClosed(fmt.Sprintf("S3: terminal shell_pid=%d at hop=%d is the same process as host pid=%d (expected a strict ancestor, got self)", shellPID, shellIndex, chain[hostIndex].PID))
 	}
 
-	// S4: between host and shell_pid, no agent runtime (pi/pig/ctxmode) may appear.
+	// S4: between host and shell_pid, no agent runtime (pi/pig/claude) may appear.
 	// Skips the host itself (starting from hostIndex + 1), scanning only intermediate ancestors.
 	// In standard topologies (shell -> host -> [subprocess ext]), hostIndex+1 == shellIndex, so the
 	// loop executes 0 times. If a rogue or wrapper agent runtime was spawned between shell and

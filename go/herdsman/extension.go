@@ -912,7 +912,7 @@ func isMainOrchestratorPane(paneID string) bool {
 
 // isDispatchedRoleSession mirrors the TS helper.
 func isDispatchedRoleSession(sessionPath string, environ func(key string) (string, bool)) bool {
-	if role, _ := environ("CTXMODE_ROLE"); strings.TrimSpace(role) != "" {
+	if role, _ := environ("DISPATCH_ROLE"); strings.TrimSpace(role) != "" {
 		return true
 	}
 	return strings.HasPrefix(sessionPath, "/tmp/herdr-role-sessions/")

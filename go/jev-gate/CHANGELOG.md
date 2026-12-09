@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-08
+
+### Changed
+
+- Migrated subagent negative-marker role environment detection in `identity.go` (process environment and ancestor `/proc` environ scans across extension, direct MCP, and Magpie Hub modes) to `DISPATCH_ROLE`, and pruned retired legacy tool-bridge binary names from `forbiddenExecutableBases` and ancestry comments while preserving active agent/orchestrator checks (`claude`, `claude-code`, `claude-pty`, `dispatch-agent`, `dispatch-agent-go`, `grok`, `pi`, `pig`, `agy`, `antigravity`).
+
 ## [0.5.1] - 2026-12-08
 
 ### Fixed

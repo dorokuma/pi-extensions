@@ -615,8 +615,8 @@ func writeWireFrame(w io.Writer, msg map[string]any) error {
 // must be bound to the dispatch's own request context: the emit call frame's
 // parent_request_id has to equal the dispatch request id. With the pre-fix
 // answers.Handle(payload) (a constructor-bound Extension.Events().Emit) the
-// frame carries an empty parent_request_id and this test fails. Harness shape
-// follows go/ctxmode/test_helpers_test.go's sdkHost.
+// frame carries an empty parent_request_id and this test fails. Uses an
+// in-process net.Pipe fake SDK host over length-prefixed IPC frames.
 func TestAnswerDispatchVerdictRidesTheDispatchContext(t *testing.T) {
 	t.Setenv("PIG_EXT_SOCKET", "")
 	// A temp HOME keeps the extension's LoadConfig deterministic: the host's

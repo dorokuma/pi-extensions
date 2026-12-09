@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Fixed
+
+- 清理 `extension.go` 宿主拓扑与 S4 祖先链注释中已下线的旧工具桥名称，保持与当前活跃运行时集合（`pi` / `pig` / `claude` 家族）一致。
+
 ## [0.4.0] - 2026-12-08
 
 ### Changed
@@ -43,7 +49,8 @@ Initial release. Go port of the `exclude-tools-guard` Pi extension: strips dispa
 
 - Support for herdr-core (`hc`) terminal identity verification: when `HERDR_PANE_ID` is empty and `HC_TERMINAL_ID` matches `^t[0-9a-z]+$`, queries `/run/user/0/herdr-core/default.sock` with JSON-RPC 2.0 `terminal.get` and verifies a live, top-level (`parent` is JSON `null`) terminal record with `pid > 0` before running process ancestry checks.
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.0...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.1...HEAD
+[0.4.1]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.0...go/exclude-tools-guard/v0.4.1
 [0.4.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.3.0...go/exclude-tools-guard/v0.4.0
 [0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.2.0...go/exclude-tools-guard/v0.3.0
 [0.2.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.1.0...go/exclude-tools-guard/v0.2.0

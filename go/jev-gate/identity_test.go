@@ -67,7 +67,7 @@ func TestResolveAgentIdentityNegativeMarkers(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"ctxmode_role_env", map[string]string{"CTXMODE_ROLE": "worker"}, nil, "launch marker: CTXMODE_ROLE=worker"},
+		{"dispatch_role_env", map[string]string{"DISPATCH_ROLE": "worker"}, nil, "launch marker: DISPATCH_ROLE=worker"},
 		{"subagent_env", map[string]string{"PI_SUBAGENT": "1"}, nil, "launch marker: PI_SUBAGENT=1"},
 		{"role_env", map[string]string{"PI_ROLE": "worker"}, nil, "launch marker: PI_ROLE=worker"},
 		{"name_role", nil, []string{"pi", "--name", "role-worker"}, "launch marker: argv has --name role-"},
@@ -204,7 +204,7 @@ func TestResolveAgentIdentityProofChain(t *testing.T) {
 		chain := []AncestorProcess{
 			{PID: 100, PPID: 200, Cmdline: "/opt/ext/jev-gate"},
 			{PID: 200, PPID: 250, Cmdline: "/usr/local/bin/pi"},
-			{PID: 250, PPID: 300, Cmdline: "/usr/local/bin/ctxmode run"},
+			{PID: 250, PPID: 300, Cmdline: "/usr/local/bin/dispatch-agent run"},
 			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
 		}
 		environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t", "PIG_EXT_SOCKET": "/tmp/x"}, chain, 300)
@@ -228,15 +228,15 @@ func TestResolveAgentIdentityProofChain(t *testing.T) {
 		}
 	})
 	t.Run("S4_ancestor_env_marker", func(t *testing.T) {
-		// CTXMODE_ROLE in an ancestor's own /proc environ is a negative marker.
+		// DISPATCH_ROLE in an ancestor's own /proc environ is a negative marker.
 		chain := []AncestorProcess{
 			{PID: 100, PPID: 200, Cmdline: "/opt/ext/jev-gate"},
-			{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/pi", Env: map[string]string{"CTXMODE_ROLE": "worker"}},
+			{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/pi", Env: map[string]string{"DISPATCH_ROLE": "worker"}},
 			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
 		}
 		environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t", "PIG_EXT_SOCKET": "/tmp/x"}, chain, 300)
 		isSubagent, reason := resolveAgentIdentityWithEnv(environment)
-		if !isSubagent || !strings.Contains(reason, "S4: ancestor pid=200") || !strings.Contains(reason, "CTXMODE_ROLE") {
+		if !isSubagent || !strings.Contains(reason, "S4: ancestor pid=200") || !strings.Contains(reason, "DISPATCH_ROLE") {
 			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
 		}
 	})
@@ -367,15 +367,15 @@ func TestResolveMCPAgentIdentity(t *testing.T) {
 			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
 		}
 	})
-	t.Run("parent_ctxmode_role_rejected_at_S4", func(t *testing.T) {
+	t.Run("parent_dispatch_role_rejected_at_S4", func(t *testing.T) {
 		chain := []AncestorProcess{
 			{PID: 100, PPID: 200, Cmdline: "jev-mcp"},
-			{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/agy", Env: map[string]string{"CTXMODE_ROLE": "worker"}},
+			{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/agy", Env: map[string]string{"DISPATCH_ROLE": "worker"}},
 			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
 		}
 		environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t"}, chain, 300)
 		isSubagent, reason := ResolveMCPAgentIdentityWithEnv(environment)
-		if !isSubagent || !strings.Contains(reason, "CTXMODE_ROLE") {
+		if !isSubagent || !strings.Contains(reason, "DISPATCH_ROLE") {
 			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
 		}
 	})
@@ -405,10 +405,10 @@ func TestResolveMCPAgentIdentity(t *testing.T) {
 			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
 		}
 	})
-	t.Run("forbidden_ctxmode_ancestor_rejected", func(t *testing.T) {
+	t.Run("forbidden_dispatch_agent_ancestor_rejected", func(t *testing.T) {
 		chain := []AncestorProcess{
 			{PID: 100, PPID: 150, Cmdline: "jev-mcp"},
-			{PID: 150, PPID: 200, Cmdline: "/usr/local/bin/ctxmode run"},
+			{PID: 150, PPID: 200, Cmdline: "/usr/local/bin/dispatch-agent run"},
 			{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/agy"},
 			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
 		}
@@ -545,11 +545,11 @@ func TestResolveMCPAgentIdentity(t *testing.T) {
 			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
 		}
 	})
-	t.Run("env_wrapped_ctxmode_rejected", func(t *testing.T) {
-		// env FOO=1 /usr/local/bin/ctxmode run penetrates to ctxmode: forbidden.
+	t.Run("env_wrapped_dispatch_agent_rejected", func(t *testing.T) {
+		// env FOO=1 /usr/local/bin/dispatch-agent run penetrates to dispatch-agent: forbidden.
 		chain := []AncestorProcess{
 			{PID: 100, PPID: 200, Cmdline: "jev-mcp"},
-			{PID: 200, PPID: 300, Cmdline: "env FOO=1 /usr/local/bin/ctxmode run"},
+			{PID: 200, PPID: 300, Cmdline: "env FOO=1 /usr/local/bin/dispatch-agent run"},
 			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
 		}
 		environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t"}, chain, 300)
@@ -579,32 +579,32 @@ func TestResolveMCPAgentIdentity(t *testing.T) {
 // TestEnvArgv0Masking pins F-1: GNU env's -a/--argv0 consumes one argument
 // token (the fake argv0), so `env -a mask-name <forbidden>` must still resolve
 // to the wrapped executable. Treating -a as a boolean flag let the mask name
-// pass off as the executable and smuggled ctxmode past the S4 scan.
+// pass off as the executable and smuggled dispatch-agent past the S4 scan.
 func TestEnvArgv0Masking(t *testing.T) {
 	chains := map[string]string{
-		"env_dash_a":       "env -a mask-name /usr/local/bin/ctxmode",
-		"env_argv0_long":   "env --argv0 mask-name /usr/local/bin/ctxmode",
-		"env_argv0_inline": "env --argv0=mask-name /usr/local/bin/ctxmode",
+		"env_dash_a":       "env -a mask-name /usr/local/bin/dispatch-agent",
+		"env_argv0_long":   "env --argv0 mask-name /usr/local/bin/dispatch-agent",
+		"env_argv0_inline": "env --argv0=mask-name /usr/local/bin/dispatch-agent",
 		// GNU long-option abbreviations and short-option clusters resolve to
 		// the same --argv0 argument consumption (verified on this host: all
 		// three forms of `env … mask-name cmd` exec cmd).
-		"env_argv_abbrev": "env --argv mask-name /usr/local/bin/ctxmode",
-		"env_arg_abbrev":  "env --arg mask-name /usr/local/bin/ctxmode",
-		"env_cluster_ia":  "env -ia mask-name /usr/local/bin/ctxmode",
-		"env_cluster_iam": "env -iamask-name /usr/local/bin/ctxmode",
-		"env_split_opts":  `env -S "-a mask-name /usr/local/bin/ctxmode"`,
+		"env_argv_abbrev": "env --argv mask-name /usr/local/bin/dispatch-agent",
+		"env_arg_abbrev":  "env --arg mask-name /usr/local/bin/dispatch-agent",
+		"env_cluster_ia":  "env -ia mask-name /usr/local/bin/dispatch-agent",
+		"env_cluster_iam": "env -iamask-name /usr/local/bin/dispatch-agent",
+		"env_split_opts":  `env -S "-a mask-name /usr/local/bin/dispatch-agent"`,
 		// GNU -S quoting: the quoted mask is ONE argv0 argument, so the
-		// wrapped ctxmode is still what env execs (verified: env --debug
-		// splits `-a 'mask ctxmode' …` into -a + the single mask token).
-		"env_split_opts_quoted_mask":     `env -S "-a 'mask-name ctxmode extra' /usr/local/bin/ctxmode"`,
-		"env_split_opts_dq_mask":         `env -S '-a "mask name" /usr/local/bin/ctxmode'`,
-		"env_split_opts_adjacent_quotes": `env -S "-a 'ma''sk' /usr/local/bin/ctxmode"`,
+		// wrapped dispatch-agent is still what env execs (verified: env --debug
+		// splits `-a 'mask dispatch-agent' …` into -a + the single mask token).
+		"env_split_opts_quoted_mask":     `env -S "-a 'mask-name dispatch-agent extra' /usr/local/bin/dispatch-agent"`,
+		"env_split_opts_dq_mask":         `env -S '-a "mask name" /usr/local/bin/dispatch-agent'`,
+		"env_split_opts_adjacent_quotes": `env -S "-a 'ma''sk' /usr/local/bin/dispatch-agent"`,
 	}
 	t.Run("extension_mode", func(t *testing.T) {
 		for name, wrapper := range chains {
 			t.Run(name, func(t *testing.T) {
-				// [ext] -> [env -a mask-name ctxmode] -> [pi host] -> [pane shell]:
-				// the env-wrapped ctxmode hop between host and shell is S4.
+				// [ext] -> [env -a mask-name dispatch-agent] -> [pi host] -> [pane shell]:
+				// the env-wrapped dispatch-agent hop between host and shell is S4.
 				chain := []AncestorProcess{
 					{PID: 100, PPID: 150, Cmdline: "/opt/ext/jev-gate"},
 					{PID: 150, PPID: 200, Cmdline: wrapper},
@@ -708,7 +708,7 @@ func TestEnvCommandTokens(t *testing.T) {
 		// (inside quotes it is literal); `$` inside single quotes is literal
 		// while a bare unquoted `$x` is an env error; unclosed quotes and
 		// invalid escapes are env errors — no executable.
-		{"split_sq_mask_multiword", []string{"env", "-S", "-a 'mask ctxmode extra' /usr/bin/true"}, "/usr/bin/true", false},
+		{"split_sq_mask_multiword", []string{"env", "-S", "-a 'mask dispatch-agent extra' /usr/bin/true"}, "/usr/bin/true", false},
 		{"split_sq_mask", []string{"env", "-S", "-a 'mask' /usr/bin/true"}, "/usr/bin/true", false},
 		{"split_dq_mask", []string{"env", "-S", `-a "m x" /usr/bin/true`}, "/usr/bin/true", false},
 		{"split_adjacent_quotes", []string{"env", "-S", "-a 'ma''sk' /usr/bin/true"}, "/usr/bin/true", false},
@@ -760,12 +760,12 @@ func TestEnvCommandTokens(t *testing.T) {
 		// executable instead of `$x`.
 		{"split_escaped_dollar_literal", []string{"env", "-S", "\\$x trailing"}, "$x", false},
 		// Forbidden-runtime residuals through wrappers.
-		{"argv0_mask_ctxmode", []string{"env", "--argv0", "mask", "/usr/local/bin/ctxmode"}, "/usr/local/bin/ctxmode", true},
-		{"argv_abbrev_ctxmode", []string{"env", "--argv", "mask", "/usr/local/bin/ctxmode"}, "/usr/local/bin/ctxmode", true},
-		{"arg_abbrev_ctxmode", []string{"env", "--arg", "mask", "/usr/local/bin/ctxmode"}, "/usr/local/bin/ctxmode", true},
-		{"cluster_ia_ctxmode", []string{"env", "-ia", "mask", "/usr/local/bin/ctxmode"}, "/usr/local/bin/ctxmode", true},
-		{"split_opts_ctxmode", []string{"env", "-S", "-a mask /usr/local/bin/ctxmode"}, "/usr/local/bin/ctxmode", true},
-		{"assign_ctxmode", []string{"env", "FOO=1", "/usr/local/bin/ctxmode"}, "/usr/local/bin/ctxmode", true},
+		{"argv0_mask_dispatch_agent", []string{"env", "--argv0", "mask", "/usr/local/bin/dispatch-agent"}, "/usr/local/bin/dispatch-agent", true},
+		{"argv_abbrev_dispatch_agent", []string{"env", "--argv", "mask", "/usr/local/bin/dispatch-agent"}, "/usr/local/bin/dispatch-agent", true},
+		{"arg_abbrev_dispatch_agent", []string{"env", "--arg", "mask", "/usr/local/bin/dispatch-agent"}, "/usr/local/bin/dispatch-agent", true},
+		{"cluster_ia_dispatch_agent", []string{"env", "-ia", "mask", "/usr/local/bin/dispatch-agent"}, "/usr/local/bin/dispatch-agent", true},
+		{"split_opts_dispatch_agent", []string{"env", "-S", "-a mask /usr/local/bin/dispatch-agent"}, "/usr/local/bin/dispatch-agent", true},
+		{"assign_dispatch_agent", []string{"env", "FOO=1", "/usr/local/bin/dispatch-agent"}, "/usr/local/bin/dispatch-agent", true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -1530,7 +1530,7 @@ func TestResolveMCPMagpieHubParent(t *testing.T) {
 		if isSubagent, reason := ResolveMCPAgentIdentityWithEnv(newHubFixture(map[string]string{}, hop0Nil).IdentityEnv); isSubagent {
 			t.Fatalf("hop 0 with a nil Env must still resolve: %q", reason)
 		}
-		marked := newHubFixture(map[string]string{"CTXMODE_ROLE": "worker"}, hubChain())
+		marked := newHubFixture(map[string]string{"DISPATCH_ROLE": "worker"}, hubChain())
 		marked.IdentityEnv.ReadEnviron = func(int) map[string]string { return nil }
 		if isSubagent, reason := ResolveMCPAgentIdentityWithEnv(marked.IdentityEnv); !isSubagent || !strings.HasPrefix(reason, "launch marker:") {
 			t.Fatalf("hop 0's own environment marker must still reject: isSubagent=%v reason=%q", isSubagent, reason)
@@ -1673,11 +1673,11 @@ func TestResolveMCPMagpieHubParent(t *testing.T) {
 		}
 	})
 	t.Run("negative_env_marker_rejected", func(t *testing.T) {
-		// CTXMODE_ROLE / PI_SUBAGENT=1 / PI_ROLE on THIS process rejects even
+		// DISPATCH_ROLE / PI_SUBAGENT=1 / PI_ROLE on THIS process rejects even
 		// with a genuine magpie daemon parent: a subagent cannot inherit the
 		// hub's tree and call it proof.
 		for _, marker := range []map[string]string{
-			{"CTXMODE_ROLE": "worker"},
+			{"DISPATCH_ROLE": "worker"},
 			{"PI_SUBAGENT": "1"},
 			{"PI_ROLE": "worker"},
 		} {
@@ -1697,7 +1697,7 @@ func TestResolveMCPMagpieHubParent(t *testing.T) {
 				{PID: 100, PPID: 200, Cmdline: "/root/.local/bin/jev-mcp-go",
 					Argv: []string{"/root/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
 				{PID: 200, PPID: 1, Cmdline: "/root/.local/bin/magpie web",
-					Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{"CTXMODE_ROLE": "worker"}},
+					Argv: []string{"/root/.local/bin/magpie", "web"}, Env: map[string]string{"DISPATCH_ROLE": "worker"}},
 				{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
 			},
 			"ancestor_env_role": {
@@ -1747,7 +1747,7 @@ func TestResolveMCPMagpieHubParent(t *testing.T) {
 		//     not even run, which a verdict-only assertion cannot show.
 		chain := hubChain()
 		chain[2] = AncestorProcess{PID: 1, PPID: 0, Cmdline: "/sbin/init --name role-worker",
-			Argv: []string{"/sbin/init", "--name", "role-worker"}, Env: map[string]string{"CTXMODE_ROLE": "worker"}}
+			Argv: []string{"/sbin/init", "--name", "role-worker"}, Env: map[string]string{"DISPATCH_ROLE": "worker"}}
 		fixture := newHubFixture(map[string]string{}, chain)
 		var cmdlineCalls, argvCalls, environCalls int
 		readCmdline, readArgv, readEnviron := fixture.ReadCmdline, fixture.ReadArgv, fixture.ReadEnviron

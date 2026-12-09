@@ -42,7 +42,7 @@ import net from "node:net";
 //   S3 本进程的 /proc 祖先链必须包含 S2 回执的 pid（作为 shell_pid）。来源＝内核进程表：祖先关系
 //      由内核维护，环境赋值伪造不了；setsid/daemonize 只会让链条断掉（→ 子代理），不会凭空接到
 //      别的终端的 shell 上。
-//   S4 从本进程到 shell_pid 之间的祖先里不得出现其他 agent 运行时（pi / ctxmode）。来源＝内核进程表
+//   S4 从本进程到 shell_pid 之间的祖先里不得出现其他 agent 运行时（pi / claude 家族）。来源＝内核进程表
 //      ＋ /proc/<pid>/cmdline：主代理的 pi 由终端 shell 直接拉起，任何「pi 里再起 pi」都必然留下
 //      agent 祖先，环境变量无法隐藏它。
 //   残余面（已知、本次不覆盖）：能改终端内容物的旁路仍可绕——例如把另一个 pi 塞进顶层终端的 shell 里
@@ -211,12 +211,12 @@ function readAncestorChain(pid: number, maxHops: number): AncestorProcess[] {
   return chain
 }
 
-/** 是否为 agent 运行时进程（pi / ctxmode / claude 家族本体或包装形态）。 */
+/** 是否为 agent 运行时进程（pi / claude 家族本体或包装形态）。 */
 function isAgentRuntimeCmdline(cmdline: string): boolean {
   if (!cmdline) return false
   const argv0 = cmdline.split(" ")[0] ?? ""
   const base = argv0.slice(argv0.lastIndexOf("/") + 1)
-  if (base === "pi" || base === "ctxmode" || base === "claude" || base === "claude-code" || base === "claude-pty") return true
+  if (base === "pi" || base === "claude" || base === "claude-code" || base === "claude-pty") return true
   return /pi-coding-agent|bundle\/cli\.js|(?:^|\/)claude\/versions\//u.test(cmdline)
 }
 
