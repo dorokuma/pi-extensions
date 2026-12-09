@@ -497,14 +497,14 @@ func packedCellArgvFixture(t *testing.T, marker string) (string, string) {
 		t.Fatalf("write argv file: %v", err)
 	}
 	// Clear the real packed-cell environment this test process may run under
-	// (CTXMODE_ROLE/PIG_EXT_* are set inside a live cell): any of them would
+	// (DISPATCH_ROLE/PIG_EXT_* are set inside a live cell): any of them would
 	// fail-closed for a different reason and hide what is being measured.
 	for _, key := range os.Environ() {
 		name, _, _ := strings.Cut(key, "=")
 		switch {
 		case strings.HasPrefix(name, "PIG_EXT_"):
 			t.Setenv(name, "")
-		case name == "CTXMODE_ROLE" || name == "PI_SUBAGENT" || name == "PI_ROLE" || name == "HC_TERMINAL_ID":
+		case name == "DISPATCH_ROLE" || name == "PI_SUBAGENT" || name == "PI_ROLE" || name == "HC_TERMINAL_ID":
 			t.Setenv(name, "")
 		}
 	}

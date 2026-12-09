@@ -1004,8 +1004,7 @@ var hostThemePalette = map[string]any{
 // shutdown. It proves the palette the transform draws with arrives over the
 // wire (theme_change + ctx.UITheme()), the reply_style section is returned
 // inside before_agent_start's _pigPromptSections, and shutdown returns nil.
-// Harness shape follows go/ctxmode/test_helpers_test.go's sdkHost and
-// go/rpiv-ask-user-question's wire test.
+// Harness shape follows go/rpiv-ask-user-question's fake-host wire test.
 func TestExtensionWireLifecycleViaRunWithConn(t *testing.T) {
 	t.Setenv("PI_EMPHASIS_GUIDANCE", "1")
 	hostEnd, extEnd := net.Pipe()

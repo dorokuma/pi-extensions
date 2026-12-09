@@ -30,7 +30,7 @@ package jevgate
 //       shell, except — extension mode only — the one resolved host.
 //
 // Negative launch markers can only push the verdict toward subagent (there is
-// no "fake it into main" direction): CTXMODE_ROLE non-empty, PI_SUBAGENT=1,
+// no "fake it into main" direction): DISPATCH_ROLE non-empty, PI_SUBAGENT=1,
 // a non-empty PI_ROLE, and the argv markers --agent, "--name role-",
 // "/tmp/herdr-role-sessions", "/tmp/dispatch-" — scanned on this process's
 // environment + bridged argv AND on every ancestor's /proc environ + cmdline.
@@ -46,7 +46,7 @@ package jevgate
 //   - MCP direct mode (ResolveMCPAgentIdentity with HC_TERMINAL_ID set): at
 //     most one host layer (agy/antigravity or pi/pig) may appear in
 //     hop 1..shellIndex-1 and every other hop must be that host — a second
-//     host layer or any unknown intermediate (ctxmode, dispatch-agent, an
+//     host layer or any unknown intermediate (dispatch-agent, claude, an
 //     extra shell, ...) is fail-closed, mirroring jev-mcp.mjs. This is the
 //     only MCP mode that also publishes the lazy agy schema.
 //   - MCP Magpie Hub mode (mcpMode && HC_TERMINAL_ID == "" — the RAW
@@ -414,7 +414,7 @@ var (
 		"claude":            true,
 		"claude-code":       true,
 		"claude-pty":        true,
-		"ctxmode":           true,
+		"codex":             true,
 		"dispatch-agent":    true,
 		"dispatch-agent-go": true,
 		"grok":              true,
@@ -582,7 +582,7 @@ func moduleValueFromToken(token string) (string, bool) {
 // without running anything, so the scan must return "no executable" rather
 // than guessing — an ambiguous option must never consume the next token as
 // its argument, and that token must never be read as the wrapped executable
-// either (e.g. `env --argv mask-name ctxmode` resolves `--argv` → `--argv0`
+// either (e.g. `env --argv mask-name dispatch-agent` resolves `--argv` → `--argv0`
 // and consumes mask-name; it must NOT leave mask-name as the executable).
 //
 // envArgClass is the GNU argument class of one env option.
@@ -1094,7 +1094,7 @@ func executableTokenOf(tokens []string, depth int) string {
 }
 
 // isForbiddenTokens reports whether tokens run a forbidden agent/tool runtime
-// (pi, ctxmode, dispatch-agent, grok, pi-coding-agent, bundle/cli.js).
+// (claude, codex, dispatch-agent, grok, pi-coding-agent, bundle/cli.js).
 func isForbiddenTokens(tokens []string) bool {
 	if len(tokens) == 0 {
 		return false
@@ -1258,10 +1258,10 @@ func HasSubagentCliFlags(tokens []string) bool {
 }
 
 // negativeEnvMarker returns the first negative environment marker in env
-// (nil-safe): CTXMODE_ROLE non-empty, PI_SUBAGENT=1, or PI_ROLE non-empty.
+// (nil-safe): DISPATCH_ROLE non-empty, PI_SUBAGENT=1, or PI_ROLE non-empty.
 func negativeEnvMarker(env map[string]string) (string, bool) {
-	if strings.TrimSpace(env["CTXMODE_ROLE"]) != "" {
-		return "CTXMODE_ROLE=" + env["CTXMODE_ROLE"], true
+	if strings.TrimSpace(env["DISPATCH_ROLE"]) != "" {
+		return "DISPATCH_ROLE=" + env["DISPATCH_ROLE"], true
 	}
 	if env["PI_SUBAGENT"] == "1" {
 		return "PI_SUBAGENT=1", true
@@ -1280,9 +1280,9 @@ func subagentLaunchMarker(getenv func(string) string, args []string) (string, bo
 		getenv = os.Getenv
 	}
 	if marker, hit := negativeEnvMarker(map[string]string{
-		"CTXMODE_ROLE": getenv("CTXMODE_ROLE"),
-		"PI_SUBAGENT":  getenv("PI_SUBAGENT"),
-		"PI_ROLE":      getenv("PI_ROLE"),
+		"DISPATCH_ROLE": getenv("DISPATCH_ROLE"),
+		"PI_SUBAGENT":   getenv("PI_SUBAGENT"),
+		"PI_ROLE":       getenv("PI_ROLE"),
 	}); hit {
 		return marker, true
 	}
@@ -1742,9 +1742,9 @@ func negativeAncestorMarker(env IdentityEnv, chain []AncestorProcess, limit int)
 		ancestorEnv := entry.Env
 		if ancestorEnv == nil && hop == 0 {
 			ancestorEnv = map[string]string{
-				"CTXMODE_ROLE": env.Getenv("CTXMODE_ROLE"),
-				"PI_SUBAGENT":  env.Getenv("PI_SUBAGENT"),
-				"PI_ROLE":      env.Getenv("PI_ROLE"),
+				"DISPATCH_ROLE": env.Getenv("DISPATCH_ROLE"),
+				"PI_SUBAGENT":   env.Getenv("PI_SUBAGENT"),
+				"PI_ROLE":       env.Getenv("PI_ROLE"),
 			}
 		}
 		if marker, hit := negativeEnvMarker(ancestorEnv); hit {
@@ -2058,7 +2058,7 @@ func resolveExtensionHostTopology(env IdentityEnv, chain []AncestorProcess, shel
 	hostIndex := -1
 	if subprocessForm {
 		// The host is the first pi/pig (main-agent) runtime below the pane
-		// shell; ctxmode/dispatch-agent/grok are never a legitimate host.
+		// shell; dispatch-agent/claude/codex/grok are never a legitimate host.
 		for index := 0; index < shellIndex; index++ {
 			if isPiPigTokens(tokensOf(chain[index])) {
 				hostIndex = index
@@ -2086,7 +2086,7 @@ func resolveExtensionHostTopology(env IdentityEnv, chain []AncestorProcess, shel
 	}
 
 	// S4: no agent/tool runtime between hop 0 and the pane shell other than the
-	// resolved host (pi/pig/ctxmode/dispatch-agent/grok/agy/antigravity,
+	// resolved host (pi/pig/claude/codex/dispatch-agent/grok/agy/antigravity,
 	// interpreter-penetrated).
 	for hop := 0; hop < shellIndex; hop++ {
 		if hop == hostIndex {

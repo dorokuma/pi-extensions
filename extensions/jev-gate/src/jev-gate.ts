@@ -6,7 +6,7 @@
 //
 // 与既有扩展的关系：
 //   - 不 spawn 任何进程、不注册 command、不动 settings.json；只做 registerProvider ×1
-//     + registerTool ×1，与 ctx-orchestrate / ctxmode / codegraph-go 零耦合。
+//     + registerTool ×1，与 codegraph-go 等其他扩展零耦合。
 //   - 不嵌套调用任何 pi 工具（不用 ctx.executeTool），因此不产生 nestedCalls。
 //   - provider 标识固定为 `magpie-jev` 而非 `magpie`：因为 `registerProvider` 传入 `models`
 //     会整体替换同名 provider 下的全部模型，独立标识可避免覆盖 `models.json` 中 `magpie` 的聊天模型。
@@ -19,7 +19,7 @@
 //     `payload = (model, request) => ({ model: model.id, ...request })`，
 //     故把 model 级 baseUrl 指向本地 Magpie（`http://127.0.0.1:3425/v1`）即可复用内置实现，无需自写 classify。
 //   - ProviderClassifierModelConfig 必填：type:"classifier" + id/name/input/cost/contextWindow。
-//   - registerTool 字段名与本仓 ctx-orchestrate 一致；execute(_id, params, signal, _onUpdate, ctx)。
+//   - registerTool 遵循标准扩展签名；execute(_id, params, signal, _onUpdate, ctx)。
 //   - 实测协议（本地 Magpie `group/classifier` → `cloudflare-jev/@cf/cloudflare/clef`，2026-10-16）：
 //     `POST /v1/systemone` 返回顶层 `{ model: "clef", answers, usage: { input_tokens, output_tokens } }`
 //     （`callJev` 同时兼容顶层与 `{ result: { answers, usage, model } }` 包裹形态）；
@@ -767,14 +767,13 @@ const BUILTIN_CLASSIFIER_PROVIDER = "typesafe"
 //   S3 本进程的 /proc 祖先链必须包含 S2 回执的 pid（作为 shell_pid）。来源＝内核进程表：祖先关系
 //      由内核维护，环境赋值伪造不了；setsid/daemonize 只会让链条断掉（→ 子代理），不会凭空接到
 //      别的终端的 shell 上。
-//   S4 从本进程到 shell_pid 之间的祖先里不得出现其他 agent 运行时（pi / ctxmode）。来源＝内核进程表
-//      ＋ /proc/<pid>/cmdline：主代理的 pi 由终端 shell 直接拉起，任何「pi 里再起 pi」都必然留下
-//      agent 祖先，环境变量无法隐藏它。
+//   S4 从本进程到 shell_pid 之间的祖先里不得出现负向环境标记或其他 agent/派发运行时（pi / pig / agy / antigravity / codex / grok / dispatch-agent / claude 家族）。来源＝内核进程表
+//      ＋ /proc/<pid>/cmdline ＋ /proc/<pid>/environ：主代理的 pi 由终端 shell 直接拉起，任何嵌套 agent 或派发祖先都会留下内核痕迹，环境变量无法隐藏它。
 //   残余面（已知、本次不覆盖）：能改终端内容物的旁路仍可绕——例如把另一个 pi 塞进顶层终端的 shell 里
 //   执行，进程树看起来就是 shell 直接拉起。彻底封死需要 herdr-core 在终端启动时注入不可继承的凭据。
 //
 // 负向标记（命中即子代理；这些信号只能把结论推向子代理，不存在「伪造放行」的方向）：
-//   PI_SUBAGENT=1 / PI_ROLE 非空 / argv 含 "--name role-"、"/tmp/herdr-role-sessions"、"/tmp/dispatch-"。
+//   DISPATCH_ROLE 非空 / PI_SUBAGENT=1 / PI_ROLE 非空 / argv 含 "--name role-"、"/tmp/herdr-role-sessions"、"/tmp/dispatch-"。
 //
 // 诊断：PI_IDENTITY_DEBUG=1 只控制是否把判定理由打到 stderr，不参与判定。
 
@@ -797,6 +796,7 @@ interface AncestorProcess {
   pid: number
   ppid: number
   cmdline: string
+  env: Record<string, string> | null
 }
 
 /**
@@ -919,6 +919,22 @@ function readProcCmdline(pid: number): string {
   }
 }
 
+/** 读 /proc/<pid>/environ（NUL 分隔 KEY=VALUE），读不到返回 null（容错不崩）。 */
+function readProcEnviron(pid: number): Record<string, string> | null {
+  try {
+    const raw = fs.readFileSync(`/proc/${pid}/environ`, "utf8")
+    const env: Record<string, string> = {}
+    for (const entry of raw.split("\0")) {
+      const eq = entry.indexOf("=")
+      if (eq <= 0) continue
+      env[entry.slice(0, eq)] = entry.slice(eq + 1)
+    }
+    return env
+  } catch {
+    return null
+  }
+}
+
 /** 祖先链（含自身，自内向外）；任一环读不到即截断。 */
 function readAncestorChain(pid: number, maxHops: number): AncestorProcess[] {
   const chain: AncestorProcess[] = []
@@ -929,26 +945,50 @@ function readAncestorChain(pid: number, maxHops: number): AncestorProcess[] {
     seen.add(current)
     const ppid = readProcPpid(current)
     if (ppid === null) break
-    chain.push({ pid: current, ppid, cmdline: readProcCmdline(current) })
+    chain.push({ pid: current, ppid, cmdline: readProcCmdline(current), env: readProcEnviron(current) })
     if (ppid === 0 || ppid === current) break
     current = ppid
   }
   return chain
 }
 
-/** 是否为 agent 运行时进程（pi / ctxmode / claude 家族本体或包装形态）。 */
+/** 检查祖先 /proc/<pid>/environ 中的负向角色/子代理标记。 */
+function ancestorNegativeEnvMarker(env: Record<string, string> | null): string | null {
+  if (!env) return null
+  if ((env.DISPATCH_ROLE ?? "").trim() !== "") return `DISPATCH_ROLE=${env.DISPATCH_ROLE}`
+  if (env.PI_SUBAGENT === "1") return "PI_SUBAGENT=1"
+  if ((env.PI_ROLE ?? "").trim() !== "") return `PI_ROLE=${env.PI_ROLE}`
+  return null
+}
+
+/** 是否为 agent 或派发运行时进程（pi / pig / agy / antigravity / codex / grok / dispatch-agent / claude 家族本体或包装形态）。 */
 function isAgentRuntimeCmdline(cmdline: string): boolean {
   if (!cmdline) return false
   const argv0 = cmdline.split(" ")[0] ?? ""
   const base = argv0.slice(argv0.lastIndexOf("/") + 1)
-  if (base === "pi" || base === "ctxmode" || base === "claude" || base === "claude-code" || base === "claude-pty") return true
-  return /pi-coding-agent|bundle\/cli\.js|(?:^|\/)claude\/versions\//u.test(cmdline)
+  if (
+    base === "pi" ||
+    base === "pig" ||
+    base === "agy" ||
+    base === "antigravity" ||
+    base === "codex" ||
+    base === "grok" ||
+    base === "dispatch-agent" ||
+    base === "dispatch-agent-go" ||
+    base === "claude" ||
+    base === "claude-code" ||
+    base === "claude-pty"
+  ) {
+    return true
+  }
+  return /pi-coding-agent|bundle\/cli\.js|(?:^|\/)dispatch-agent$|\/antigravity-cli\/bin\/agy$|(?:^|\/)claude\/versions\//u.test(cmdline)
 }
 
 /** 命中负向标记则返回描述，否则 null。 */
 function subagentLaunchMarker(): string | null {
+  if ((process.env.DISPATCH_ROLE ?? "").trim() !== "") return `DISPATCH_ROLE=${process.env.DISPATCH_ROLE}`
   if (process.env.PI_SUBAGENT === "1") return "PI_SUBAGENT=1"
-  if (process.env.PI_ROLE) return "PI_ROLE is set"
+  if ((process.env.PI_ROLE ?? "").trim() !== "") return "PI_ROLE is set"
   const argv = process.argv.join(" ")
   if (argv.includes("--name role-")) return "argv has --name role-"
   if (argv.includes("/tmp/herdr-role-sessions")) return "argv has /tmp/herdr-role-sessions"
@@ -986,9 +1026,16 @@ async function resolveAgentIdentity(): Promise<{ isSubagent: boolean; reason: st
       reason: `S3: terminal ${termId} shell_pid=${terminal.pid} is not in this process ancestry [${seen}]`,
     }
   }
-  for (let hop = 1; hop < index; hop++) {
+  for (let hop = 0; hop < index; hop++) {
     const ancestor = chain[hop]
-    if (isAgentRuntimeCmdline(ancestor.cmdline)) {
+    const envMarker = ancestorNegativeEnvMarker(ancestor.env)
+    if (envMarker) {
+      return {
+        isSubagent: true,
+        reason: `S4: ancestor pid=${ancestor.pid} at hop=${hop} has ${envMarker}`,
+      }
+    }
+    if (hop >= 1 && isAgentRuntimeCmdline(ancestor.cmdline)) {
       return {
         isSubagent: true,
         reason: `S4: agent runtime ancestor pid=${ancestor.pid} "${ancestor.cmdline.slice(0, 60)}" between this process and terminal shell`,

@@ -118,7 +118,7 @@ func TestIdentityResolverIsSharedCore(t *testing.T) {
 		for _, name := range os.Environ() {
 			key, _, _ := strings.Cut(name, "=")
 			switch {
-			case strings.HasPrefix(key, "PIG_EXT_"), key == "CTXMODE_ROLE",
+			case strings.HasPrefix(key, "PIG_EXT_"), key == "DISPATCH_ROLE",
 				key == "PI_SUBAGENT", key == "PI_ROLE",
 				key == "HC_TERMINAL_ID",
 				key == "PIG_HARNESS_ARGV_FILE":
@@ -134,15 +134,15 @@ func TestIdentityResolverIsSharedCore(t *testing.T) {
 		tools, _ := result["tools"].([]any)
 		return tools
 	}
-	t.Run("ctxmode_role_is_denied", func(t *testing.T) {
+	t.Run("dispatch_role_is_denied", func(t *testing.T) {
 		clearIdentityInputs(t)
-		t.Setenv("CTXMODE_ROLE", "worker")
+		t.Setenv("DISPATCH_ROLE", "worker")
 		if tools := toolsListTools(t, 41); len(tools) != 0 {
-			t.Fatalf("CTXMODE_ROLE request must be denied by the real gate, tools=%v", tools)
+			t.Fatalf("DISPATCH_ROLE request must be denied by the real gate, tools=%v", tools)
 		}
 		isSubagent, reason := jevgate.ResolveMCPAgentIdentity()
-		if !isSubagent || !strings.Contains(reason, "CTXMODE_ROLE") {
-			t.Fatalf("shared resolver must deny CTXMODE_ROLE: %v %q", isSubagent, reason)
+		if !isSubagent || !strings.Contains(reason, "DISPATCH_ROLE") {
+			t.Fatalf("shared resolver must deny DISPATCH_ROLE: %v %q", isSubagent, reason)
 		}
 	})
 	t.Run("non_address_terminal_id_denied_before_socket", func(t *testing.T) {
@@ -386,7 +386,7 @@ func TestLazySchemaNotWrittenWithoutToolsList(t *testing.T) {
 		"JEV_MAIN_HELPER_SCHEMA_DIR="+schemaDir,
 		// Production-looking identity inputs: the gate denies everything, so
 		// even a tools/list inside this process would be the denied branch.
-		"CTXMODE_ROLE=verifier",
+		"DISPATCH_ROLE=verifier",
 	)
 	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n")
 	if output, err := cmd.CombinedOutput(); err != nil {

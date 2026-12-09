@@ -31,15 +31,15 @@ func entriesFor(activity TrackedCommandActivity, name string) []string {
 // ── verify-eqi12.mjs section C: the synthetic mixed tool calls ──────────────
 
 // TestVerifyEqi12_SyntheticMixed reproduces the verify script's section C: a
-// mix of bash, ctx_run (argv/commands/command shapes) and non-shell tools.
+// mix of bash, exec_cmd (argv/commands/command shapes) and non-shell tools.
 func TestVerifyEqi12_SyntheticMixed(t *testing.T) {
 	trackCommands := []string{"git", "hc", "gh", "journalctl", "docker"}
 	blocks := []NormalizedBlock{
 		toolCall("bash", map[string]any{"command": "journalctl -u docker -n 5; git diff --stat"}),
-		toolCall("ctx_run", map[string]any{"action": "execute", "argv": []any{"hc", "terminals", "list"}}),
-		toolCall("ctx_run", map[string]any{"action": "batch", "commands": []any{map[string]any{"label": "a", "command": "gh run list --limit 3"}}}),
-		toolCall("ctx_run", map[string]any{"action": "execute", "command": "cd /root/workspace/prism && git status --porcelain | head -5"}),
-		toolCall("ctx_run", map[string]any{"action": "execute", "argv": []any{"git", "log", "--oneline", "-3"}}),
+		toolCall("exec_cmd", map[string]any{"action": "execute", "argv": []any{"hc", "terminals", "list"}}),
+		toolCall("exec_cmd", map[string]any{"action": "batch", "commands": []any{map[string]any{"label": "a", "command": "gh run list --limit 3"}}}),
+		toolCall("exec_cmd", map[string]any{"action": "execute", "command": "cd /root/workspace/prism && git status --porcelain | head -5"}),
+		toolCall("exec_cmd", map[string]any{"action": "execute", "argv": []any{"git", "log", "--oneline", "-3"}}),
 		toolCall("read", map[string]any{"path": "/etc/passwd"}),
 		toolCall("ask_user_question", map[string]any{"questions": []any{map[string]any{"question": "git status ok?"}}}),
 	}
@@ -51,8 +51,8 @@ func TestVerifyEqi12_SyntheticMixed(t *testing.T) {
 		"journalctl -u docker -n 5", // bash path still works
 		"hc terminals list",         // argv captured
 		"gh run list --limit 3",     // batch commands captured
-		"git status --porcelain",    // ctx_run.command scanned
-		"git log --oneline -3",      // ctx_run.argv joined
+		"git status --porcelain",    // exec_cmd.command scanned
+		"git log --oneline -3",      // exec_cmd.argv joined
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("section C output is missing %q\noutput:\n%s", want, out)
@@ -66,11 +66,11 @@ func TestVerifyEqi12_SyntheticMixed(t *testing.T) {
 // TestVerifyEqi12_SectionBNeedAssertions reproduces the `need(...)` assertions
 // the script applies to the replayed session output: those only fire when the
 // newest real session carries such calls, so the port checks the equivalent
-// guarantee — a replayed ctx_run batch whose command is a tracked name is
+// guarantee — a replayed exec_cmd batch whose command is a tracked name is
 // captured, and `formatTrackedCommands` prefixes each line with the name.
 func TestVerifyEqi12_TrackedLinePrefix(t *testing.T) {
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"commands": []any{"git status", "git log --oneline -3"}}),
+		toolCall("exec_cmd", map[string]any{"commands": []any{"git status", "git log --oneline -3"}}),
 	}, []string{"git"})
 	lines := FormatTrackedCommands(activity)
 	if len(lines) != 1 {
@@ -151,7 +151,7 @@ func TestCommandTextsOf_ThreeShapes(t *testing.T) {
 // change: a tool that is not `bash` still contributes its command.
 func TestExtractTrackedCommands_NonBashToolIsScanned(t *testing.T) {
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": "kubectl get pods -n prod"}),
+		toolCall("exec_cmd", map[string]any{"command": "kubectl get pods -n prod"}),
 	}, []string{"kubectl"})
 	entries := entriesFor(activity, "kubectl")
 	if len(entries) != 1 || entries[0] != "kubectl get pods -n prod" {
@@ -163,7 +163,7 @@ func TestExtractTrackedCommands_NonBashToolIsScanned(t *testing.T) {
 // for the patch: the same block under a bash-only scan (what upstream does)
 // yields nothing. It documents why the patch exists.
 func TestExtractTrackedCommands_UpstreamBashOnlyWouldMissThis(t *testing.T) {
-	block := toolCall("ctx_run", map[string]any{"command": "git status"})
+	block := toolCall("exec_cmd", map[string]any{"command": "git status"})
 	// The upstream rule: `b.name !== "bash"` skips the block.
 	if block.Name == "bash" {
 		t.Fatal("test setup: the block must not be a bash call")
@@ -209,7 +209,7 @@ func TestExtractTrackedCommands_CommandNameMatching(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			activity := ExtractTrackedCommands([]NormalizedBlock{
-				toolCall("ctx_run", map[string]any{"command": test.command}),
+				toolCall("exec_cmd", map[string]any{"command": test.command}),
 			}, []string{test.tracked})
 			got := entriesFor(activity, test.tracked)
 			if len(got) != len(test.want) {
@@ -229,9 +229,9 @@ func TestExtractTrackedCommands_CommandNameMatching(t *testing.T) {
 // most-recently-USED entries.
 func TestExtractTrackedCommands_ReRunMovesToTail(t *testing.T) {
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": "git status"}),
-		toolCall("ctx_run", map[string]any{"command": "git diff"}),
-		toolCall("ctx_run", map[string]any{"command": "git status"}),
+		toolCall("exec_cmd", map[string]any{"command": "git status"}),
+		toolCall("exec_cmd", map[string]any{"command": "git diff"}),
+		toolCall("exec_cmd", map[string]any{"command": "git status"}),
 	}, []string{"git"})
 	entries := entriesFor(activity, "git")
 	want := []string{"git diff", "git status"}
@@ -250,7 +250,7 @@ func TestExtractTrackedCommands_ReRunMovesToTail(t *testing.T) {
 func TestExtractTrackedCommands_CapKeepsNewest(t *testing.T) {
 	blocks := make([]NormalizedBlock, 0, 11)
 	for i := 1; i <= 11; i++ {
-		blocks = append(blocks, toolCall("ctx_run", map[string]any{"command": "docker restart api" + string(rune('a'+i-1))}))
+		blocks = append(blocks, toolCall("exec_cmd", map[string]any{"command": "docker restart api" + string(rune('a'+i-1))}))
 	}
 	lines := FormatTrackedCommands(ExtractTrackedCommands(blocks, []string{"docker"}))
 	if len(lines) != 1 {
@@ -287,7 +287,7 @@ func TestExtractTrackedCommands_SSHRemoteScan(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			activity := ExtractTrackedCommands([]NormalizedBlock{
-				toolCall("ctx_run", map[string]any{"command": test.command}),
+				toolCall("exec_cmd", map[string]any{"command": test.command}),
 			}, []string{"ssh", "docker", "kubectl"})
 			got := entriesFor(activity, "docker")
 			if test.want != nil && strings.HasPrefix(test.want[0], "docker") {
@@ -323,7 +323,7 @@ func TestExtractTrackedCommands_SSHIsExcludedFromItsOwnRemoteScan(t *testing.T) 
 	// it wraps is still found because it IS a top-level segment of the remote
 	// string.
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": `ssh host "docker ps"`}),
+		toolCall("exec_cmd", map[string]any{"command": `ssh host "docker ps"`}),
 	}, []string{"ssh", "docker"})
 	if got := entriesFor(activity, "ssh"); len(got) != 1 || got[0] != `ssh host "docker ps"` {
 		t.Fatalf("ssh entries = %#v, want only the local invocation", got)
@@ -333,7 +333,7 @@ func TestExtractTrackedCommands_SSHIsExcludedFromItsOwnRemoteScan(t *testing.T) 
 	}
 	// An ssh name inside the remote string must not add a second ssh entry.
 	nested := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": `ssh host "ssh other docker ps"`}),
+		toolCall("exec_cmd", map[string]any{"command": `ssh host "ssh other docker ps"`}),
 	}, []string{"ssh", "docker"})
 	if got := entriesFor(nested, "ssh"); len(got) != 1 {
 		t.Fatalf("nested ssh entries = %#v, want exactly the local invocation", got)
@@ -344,7 +344,7 @@ func TestExtractTrackedCommands_SSHIsExcludedFromItsOwnRemoteScan(t *testing.T) 
 // trackCommands is a no-op.
 func TestExtractTrackedCommands_DisabledByEmptyTrackList(t *testing.T) {
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": "git status"}),
+		toolCall("exec_cmd", map[string]any{"command": "git status"}),
 	}, nil)
 	if len(FormatTrackedCommands(activity)) != 0 {
 		t.Fatalf("an empty trackCommands rendered lines: %#v", FormatTrackedCommands(activity))
@@ -355,8 +355,8 @@ func TestExtractTrackedCommands_DisabledByEmptyTrackList(t *testing.T) {
 // configured order, not a map iteration order.
 func TestExtractTrackedCommands_OrderFollowsConfig(t *testing.T) {
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": "docker ps"}),
-		toolCall("ctx_run", map[string]any{"command": "git status"}),
+		toolCall("exec_cmd", map[string]any{"command": "docker ps"}),
+		toolCall("exec_cmd", map[string]any{"command": "git status"}),
 	}, []string{"git", "docker"})
 	lines := FormatTrackedCommands(activity)
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "git:") || !strings.HasPrefix(lines[1], "docker:") {
@@ -368,7 +368,7 @@ func TestExtractTrackedCommands_OrderFollowsConfig(t *testing.T) {
 // comment rule: an apostrophe inside a comment does not open a quote.
 func TestExtractTrackedCommands_CommentQuoteIsNotAQuote(t *testing.T) {
 	activity := ExtractTrackedCommands([]NormalizedBlock{
-		toolCall("ctx_run", map[string]any{"command": "# it's fine\ngit status"}),
+		toolCall("exec_cmd", map[string]any{"command": "# it's fine\ngit status"}),
 	}, []string{"git"})
 	if got := entriesFor(activity, "git"); len(got) != 1 || got[0] != "git status" {
 		t.Fatalf("entries = %#v, want the git command after the comment line", got)
@@ -382,9 +382,9 @@ func TestExtractTrackedCommands_SessionFileReplay(t *testing.T) {
 	dir := t.TempDir()
 	sessionFile := filepath.Join(dir, "session.jsonl")
 	lines := []string{
-		`{"type":"message","id":"e1","message":{"role":"assistant","content":[{"type":"toolCall","name":"ctx_run","arguments":{"action":"execute","argv":["git","log","--oneline","-3"]}}]}}`,
-		`{"type":"message","id":"e2","message":{"role":"assistant","content":[{"type":"toolCall","name":"ctx_run","arguments":{"action":"execute","command":"cd /root/x && git status --porcelain | head -5"}}]}}`,
-		`{"type":"message","id":"e3","message":{"role":"assistant","content":[{"type":"toolCall","name":"ctx_run","arguments":{"action":"batch","commands":[{"label":"a","command":"gh run list --limit 3"}]}}]}}`,
+		`{"type":"message","id":"e1","message":{"role":"assistant","content":[{"type":"toolCall","name":"exec_cmd","arguments":{"action":"execute","argv":["git","log","--oneline","-3"]}}]}}`,
+		`{"type":"message","id":"e2","message":{"role":"assistant","content":[{"type":"toolCall","name":"exec_cmd","arguments":{"action":"execute","command":"cd /root/x && git status --porcelain | head -5"}}]}}`,
+		`{"type":"message","id":"e3","message":{"role":"assistant","content":[{"type":"toolCall","name":"exec_cmd","arguments":{"action":"batch","commands":[{"label":"a","command":"gh run list --limit 3"}]}}]}}`,
 		`{"type":"message","id":"e4","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","arguments":{"path":"/etc/passwd"}}]}}`,
 	}
 	if err := os.WriteFile(sessionFile, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {

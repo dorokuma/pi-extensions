@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Changed
+
+- **补齐 `DISPATCH_ROLE` 负向环境标记与 S4 祖先环境扫描**：在 `SubagentLaunchMarker` 首项增加 `DISPATCH_ROLE` 非空判定，并在 S4 祖先链扫描中读取 `/proc/<pid>/environ` 拦截祖先进程携带的 `DISPATCH_ROLE`、`PI_SUBAGENT=1` 或 `PI_ROLE` 标记（对齐 `go/jev-gate` 身份协议）。
+- **补齐 S4 现役运行时祖先黑名单**：保持 `hostIndex` 宿主锚定仅认 `pi` / `pig` / `claude` 家族不变，在 S4 中间祖先扫描中额外拦截 `agy`、`antigravity`、`codex`、`grok`、`dispatch-agent` 与 `dispatch-agent-go`（含 GNU `env` 与解释器包装穿透），并清理旧注释。
+
 ## [0.4.0] - 2026-12-08
 
 ### Changed
@@ -43,7 +50,8 @@ Initial release. Go port of the `exclude-tools-guard` Pi extension: strips dispa
 
 - Support for herdr-core (`hc`) terminal identity verification: when `HERDR_PANE_ID` is empty and `HC_TERMINAL_ID` matches `^t[0-9a-z]+$`, queries `/run/user/0/herdr-core/default.sock` with JSON-RPC 2.0 `terminal.get` and verifies a live, top-level (`parent` is JSON `null`) terminal record with `pid > 0` before running process ancestry checks.
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.0...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.1...HEAD
+[0.4.1]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.4.0...go/exclude-tools-guard/v0.4.1
 [0.4.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.3.0...go/exclude-tools-guard/v0.4.0
 [0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.2.0...go/exclude-tools-guard/v0.3.0
 [0.2.0]: https://github.com/dorokuma/pi-extensions/compare/go/exclude-tools-guard/v0.1.0...go/exclude-tools-guard/v0.2.0
