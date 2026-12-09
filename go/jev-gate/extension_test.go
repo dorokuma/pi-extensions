@@ -15,7 +15,7 @@ import (
 	"time"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	excludetoolsguard "github.com/dorokuma/pi-extensions/go/exclude-tools-guard"
+	toolguard "github.com/dorokuma/pi-extensions/go/tool-guard"
 )
 
 // TestExecuteCheckInvalidTask pins the invalid-task branch and its shape.
@@ -480,7 +480,7 @@ func TestExecuteCheckRequestBodyIsSmall(t *testing.T) {
 // variable readable, and both must still hit the launch marker inside it.
 //
 // Each order isolates BOTH default argv caches with fresh injected caches
-// (jev-gate: IdentityEnv.ArgvCache; exclude-tools-guard:
+// (jev-gate: IdentityEnv.ArgvCache; tool-guard:
 // IdentityEnv.ArgvCache + LoadEffectiveArgsWithCache) so the second order
 // cannot ride the first order's cached argv — the file must really be read
 // again. The role marker is unique per order for the same reason: stale
@@ -524,7 +524,7 @@ func assertPackedCellArgvHit(t *testing.T, path, want, jevReason, guardReason st
 		t.Fatalf("jev-gate reason = %q, want the argv bridge launch marker", jevReason)
 	}
 	if !strings.Contains(guardReason, want) {
-		t.Fatalf("exclude-tools-guard reason = %q, want the argv bridge launch marker", guardReason)
+		t.Fatalf("tool-guard reason = %q, want the argv bridge launch marker", guardReason)
 	}
 	// Negative-marker only: the file must never be able to elevate a session —
 	// both verdicts went subagent, verified by the reasons above.
@@ -547,7 +547,7 @@ func TestPackedCellArgvFileSharedAcrossExtensions(t *testing.T) {
 
 			// Fresh caches per side per order — never the process defaults.
 			jevEnv := IdentityEnv{Getenv: os.Getenv, Args: []string{"runner"}, ArgvCache: &ArgvCache{}}
-			guardEnv := excludetoolsguard.IdentityEnv{Getenv: os.Getenv, Args: []string{"runner"}, ArgvCache: &excludetoolsguard.ArgvCache{}}
+			guardEnv := toolguard.IdentityEnv{Getenv: os.Getenv, Args: []string{"runner"}, ArgvCache: &toolguard.ArgvCache{}}
 
 			var jevSub, guardSub bool
 			var jevReason, guardReason string
@@ -557,9 +557,9 @@ func TestPackedCellArgvFileSharedAcrossExtensions(t *testing.T) {
 					t.Fatalf("jev-gate Extension() = %v", extension)
 				}
 				jevSub, jevReason = resolveAgentIdentityWithEnv(jevEnv)
-				guardSub, guardReason = excludetoolsguard.ResolveAgentIdentityWithEnv(guardEnv)
+				guardSub, guardReason = toolguard.ResolveAgentIdentityWithEnv(guardEnv)
 			} else {
-				guardSub, guardReason = excludetoolsguard.ResolveAgentIdentityWithEnv(guardEnv)
+				guardSub, guardReason = toolguard.ResolveAgentIdentityWithEnv(guardEnv)
 				extension := Extension()
 				if extension == nil || extension.Name() != "jev-gate" {
 					t.Fatalf("jev-gate Extension() = %v", extension)
@@ -572,7 +572,7 @@ func TestPackedCellArgvFileSharedAcrossExtensions(t *testing.T) {
 
 			// A third fresh cache proves the bridge file itself is still
 			// readable after both resolutions (not merely served from cache).
-			args, err := excludetoolsguard.LoadEffectiveArgsWithCache(os.Getenv, []string{"runner"}, &excludetoolsguard.ArgvCache{})
+			args, err := toolguard.LoadEffectiveArgsWithCache(os.Getenv, []string{"runner"}, &toolguard.ArgvCache{})
 			if err != nil {
 				t.Fatalf("LoadEffectiveArgsWithCache: %v", err)
 			}

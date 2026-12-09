@@ -1,4 +1,8 @@
-// Package excludetoolsguard implements the exclude-tools-guard extension for PiG in Go.
+// Package toolguard implements the tool-guard extension for PiG in Go.
+//
+// It carries forward the exclude-tools-guard identity/exclusion core and adds a
+// hard engineering guard against `pig` agents abusing bash for read-only file
+// access and text search (see bash_guard.go).
 //
 // Background & Motivation:
 // Global tool exclusion guard:
@@ -38,7 +42,7 @@
 // 4. Hook Registration:
 //   - TS: pi.on("session_start", ...), pi.on("before_agent_start", ...)
 //   - Go: e.OnEvent(sdk.EventSessionStart, ...), e.OnEvent(sdk.EventBeforeAgentStart, ...)
-package excludetoolsguard
+package toolguard
 
 import (
 	"bufio"
@@ -82,7 +86,7 @@ const (
 	// socketEnvNamePrefix prefixes the per-member socket variable of a packed cell
 	// (runtimecell.SocketEnvName, go_packed.go:844-846: "PIG_EXT_SOCKET_" + the name with
 	// non-[A-Za-z0-9_] upper-cased to "_"; this component's key is
-	// PIG_EXT_SOCKET_EXCLUDE_TOOLS_GUARD).
+	// PIG_EXT_SOCKET_TOOL_GUARD).
 	socketEnvNamePrefix = "PIG_EXT_SOCKET_"
 	// packedCellEnvName is the packed cell key, written only into a packed cell process
 	// (subprocess/packed_go.go:495).
@@ -1294,36 +1298,10 @@ func ResetEnforceWarnOnce() {
 	enforceWarnOnce = sync.Once{}
 }
 
-// Extension constructs and returns the exclude-tools-guard extension instance for PiG.
+// Extension constructs and returns the tool-guard extension instance for PiG.
+// The wiring lives in newExtension so tests can build an extension around a
+// caller-owned guardState; there is no package-level map keeping a strong
+// reference to every extension instance.
 func Extension() *sdk.Extension {
-	e := sdk.New("exclude-tools-guard")
-
-	// session_start: enforce tool exclusions on session startup
-	e.OnEvent(sdk.EventSessionStart, func(ctx sdk.Context, data map[string]any) (any, error) {
-		isSubagent := IsSubagentSession()
-		if _, err := EnforceToolExclusions(ctx, isSubagent); err != nil {
-			reportEnforceError("session_start", err)
-		}
-		return nil, nil
-	})
-
-	// before_agent_start: second defense at each turn start (against session resumption / mid-way activation)
-	// and strips leaked appendSystemPrompt / <addendum> blocks from subagent sessions.
-	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
-		isSubagent := IsSubagentSession()
-		if _, err := EnforceToolExclusions(ctx, isSubagent); err != nil {
-			reportEnforceError("before_agent_start", err)
-		}
-		if !isSubagent {
-			return nil, nil
-		}
-		if data != nil {
-			if options, ok := data["systemPromptOptions"].(map[string]any); ok && options != nil {
-				CleanPromptOptions(options)
-			}
-		}
-		return nil, nil
-	})
-
-	return e
+	return newExtension(newGuardState())
 }

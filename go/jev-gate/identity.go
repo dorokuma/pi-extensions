@@ -12,7 +12,8 @@ package jevgate
 // that is missing, unverifiable, failed or timed out resolves as subagent.
 // The classic herdr branch (herdr.sock / HERDR_PANE_ID) was removed with the
 // herdr retirement: for the extension and the MCP direct mode herdr-core (hc)
-// is the only positive-proof path, aligned with go/exclude-tools-guard v0.2.0+
+// is the only positive-proof path, aligned with the original go/exclude-tools-guard
+// (now go/tool-guard) v0.2.0+
 // (the MCP Magpie Hub mode below proves a different claim — the host service
 // instance, never the calling client — from the kernel):
 //   S1: HC_TERMINAL_ID is non-empty AND matches ^t[0-9a-z]+$.

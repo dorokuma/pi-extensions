@@ -1,4 +1,4 @@
-module github.com/dorokuma/pi-extensions/go/exclude-tools-guard
+module github.com/dorokuma/pi-extensions/go/tool-guard
 
 go 1.26
 

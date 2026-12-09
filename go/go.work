@@ -8,7 +8,7 @@ use (
 	./cache-stats
 	./codegraph-go
 	./deliver-report
-	./exclude-tools-guard
+	./tool-guard
 	./herdsman
 	./jev-gate
 	./jev-gate/cmd/jev-mcp
