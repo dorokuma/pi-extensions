@@ -1,8 +1,11 @@
 // Package toolguard implements the tool-guard extension for PiG in Go.
 //
-// It carries forward the exclude-tools-guard identity/exclusion core and adds a
-// hard engineering guard against `pig` agents abusing bash for read-only file
-// access and text search (see bash_guard.go).
+// It carries forward the exclude-tools-guard identity/exclusion core: subagent
+// identity resolution, per-role tool exclusion and <addendum> prompt cleanup.
+// It deliberately performs no post-hoc interception of bash commands: keeping
+// agents off bash for read-only reads/searches is handled structurally by
+// codemode.mode = "only" plus the fully unlocked native grep/find/ls tools, not
+// by a tool_call guard.
 //
 // Background & Motivation:
 // Global tool exclusion guard:
@@ -1299,9 +1302,35 @@ func ResetEnforceWarnOnce() {
 }
 
 // Extension constructs and returns the tool-guard extension instance for PiG.
-// The wiring lives in newExtension so tests can build an extension around a
-// caller-owned guardState; there is no package-level map keeping a strong
-// reference to every extension instance.
 func Extension() *sdk.Extension {
-	return newExtension(newGuardState())
+	e := sdk.New("tool-guard")
+
+	// session_start: enforce tool exclusions on session startup
+	e.OnEvent(sdk.EventSessionStart, func(ctx sdk.Context, data map[string]any) (any, error) {
+		isSubagent := IsSubagentSession()
+		if _, err := EnforceToolExclusions(ctx, isSubagent); err != nil {
+			reportEnforceError("session_start", err)
+		}
+		return nil, nil
+	})
+
+	// before_agent_start: second defense at each turn start (against session resumption / mid-way activation)
+	// and strips leaked appendSystemPrompt / <addendum> blocks from subagent sessions.
+	e.OnEvent(sdk.EventBeforeAgentStart, func(ctx sdk.Context, data map[string]any) (any, error) {
+		isSubagent := IsSubagentSession()
+		if _, err := EnforceToolExclusions(ctx, isSubagent); err != nil {
+			reportEnforceError("before_agent_start", err)
+		}
+		if !isSubagent {
+			return nil, nil
+		}
+		if data != nil {
+			if options, ok := data["systemPromptOptions"].(map[string]any); ok && options != nil {
+				CleanPromptOptions(options)
+			}
+		}
+		return nil, nil
+	})
+
+	return e
 }
