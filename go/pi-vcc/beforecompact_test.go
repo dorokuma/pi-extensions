@@ -673,6 +673,12 @@ func TestSummarizerInputMessage(t *testing.T) {
 	if _, present := converted["injected"]; present {
 		t.Fatalf("the converted message was mutated: %#v", converted)
 	}
+	for _, role := range []string{"branchSummary", "compactionSummary"} {
+		gotRole := summarizerInputMessage(map[string]any{"role": role, "summary": "s"}, converted)
+		if gotRole["injected"] != true {
+			t.Fatalf("a %s message was not marked injected: %#v", role, gotRole)
+		}
+	}
 	if got := summarizerInputMessage(map[string]any{"role": "user", "content": "hi"}, converted); got["injected"] != nil {
 		t.Fatalf("an ordinary message was marked: %#v", got)
 	}

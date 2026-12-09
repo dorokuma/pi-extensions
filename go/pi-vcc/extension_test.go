@@ -361,6 +361,7 @@ func (h *pivccHost) setSettings(values map[string]any) {
 	h.t.Helper()
 	merged := map[string]any{
 		"overrideDefaultCompaction":     true,
+		"summarizeBranches":             true,
 		"smartKeepTail":                 true,
 		"continueAfterThresholdCompact": true,
 		"debug":                         false,
@@ -473,16 +474,16 @@ func TestExtension_RegistersCommandsToolAndEvents(t *testing.T) {
 		t.Fatalf("schema type = %v", params["type"])
 	}
 
-	// before-compact.ts registers four handlers; index.ts adds no more.
+	// before-compact.ts registers four handlers and before-tree.ts registers one (#36).
 	for _, name := range []string{
-		sdk.EventContext, sdk.EventBeforeAgentStart, sdk.EventSessionBeforeCompact, sdk.EventSessionCompact,
+		sdk.EventContext, sdk.EventBeforeAgentStart, sdk.EventSessionBeforeCompact, sdk.EventSessionCompact, sdk.EventSessionBeforeTree,
 	} {
 		if h.handlers[name] == 0 {
 			t.Fatalf("no handler for %q (handlers: %v)", name, h.handlers)
 		}
 	}
-	if len(h.handlers) != 4 {
-		t.Fatalf("handlers = %v, want exactly the four before-compact ones", h.handlers)
+	if len(h.handlers) != 5 {
+		t.Fatalf("handlers = %v, want exactly the five lifecycle handlers", h.handlers)
 	}
 }
 

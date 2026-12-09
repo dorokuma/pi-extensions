@@ -16,6 +16,8 @@ import (
 type PiVccSettings struct {
 	// OverrideDefaultCompaction makes pi-vcc handle every compaction.
 	OverrideDefaultCompaction bool
+	// SummarizeBranches uses VCC for plain /tree summaries when the user chooses Summarize.
+	SummarizeBranches bool
 	// SmartKeepTail boosts the default keep:1 tail when it is small.
 	SmartKeepTail bool
 	// ContinueAfterThresholdCompact permits pi-vcc's own continue after an
@@ -36,6 +38,7 @@ type PiVccSettings struct {
 func DefaultSettings() PiVccSettings {
 	return PiVccSettings{
 		OverrideDefaultCompaction:     true,
+		SummarizeBranches:             true,
 		SmartKeepTail:                 true,
 		ContinueAfterThresholdCompact: true,
 		Debug:                         false,
@@ -49,6 +52,7 @@ func DefaultSettings() PiVccSettings {
 // TS `JSON.stringify(DEFAULT_SETTINGS, null, 2) + "\n"`.
 const defaultSettingsJSON = `{
   "overrideDefaultCompaction": true,
+  "summarizeBranches": true,
   "smartKeepTail": true,
   "continueAfterThresholdCompact": true,
   "debug": false,
@@ -62,6 +66,7 @@ const defaultSettingsJSON = `{
 // missing keys and to preserve the file's own key order when rewriting it.
 var settingsKeyOrder = []string{
 	"overrideDefaultCompaction",
+	"summarizeBranches",
 	"smartKeepTail",
 	"continueAfterThresholdCompact",
 	"debug",
@@ -162,6 +167,9 @@ func mergeSettings(base PiVccSettings, parsed map[string]any) PiVccSettings {
 	if value, present := parsed["overrideDefaultCompaction"]; present {
 		base.OverrideDefaultCompaction = jsonTruthy(value)
 	}
+	if value, present := parsed["summarizeBranches"]; present {
+		base.SummarizeBranches = jsonTruthy(value)
+	}
 	if value, present := parsed["smartKeepTail"]; present {
 		base.SmartKeepTail = jsonTruthy(value)
 	}
@@ -250,7 +258,7 @@ func ScaffoldSettingsAt(path string) {
 // defaultSettingsValue is DEFAULT_SETTINGS[key] as a JSON value.
 func defaultSettingsValue(key string) any {
 	switch key {
-	case "overrideDefaultCompaction", "smartKeepTail", "continueAfterThresholdCompact":
+	case "overrideDefaultCompaction", "summarizeBranches", "smartKeepTail", "continueAfterThresholdCompact":
 		return true
 	case "debug":
 		return false

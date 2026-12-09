@@ -117,6 +117,7 @@ func Extension() *sdk.Extension {
 	ext := sdk.New(ExtensionName)
 	ScaffoldSettings()
 	RegisterBeforeCompactHook(ext)
+	RegisterBeforeTreeHook(ext)
 	RegisterPiVccCommand(ext)
 	RegisterVccRecallCommand(ext)
 	RegisterRecallTool(ext)

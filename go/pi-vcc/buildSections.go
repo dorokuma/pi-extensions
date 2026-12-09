@@ -12,10 +12,6 @@ type BuildSectionsInput struct {
 	FileOps *FileOps
 	// TrackCommands names the commands to record in [Tracked Commands].
 	TrackCommands []string
-	// HasEarlyRequests is build-sections.ts hasEarlyRequests: the previous
-	// summary already holds the early requests, so this compaction's first
-	// messages are ordinary user messages.
-	HasEarlyRequests bool
 }
 
 // formatFileActivity is build-sections.ts formatFileActivity(): the files
@@ -48,20 +44,10 @@ func BuildSections(input BuildSectionsInput) SectionData {
 	if input.BriefBlocks != nil {
 		briefBlocks = input.BriefBlocks
 	}
-	// The early requests are the session's first user messages, picked by
-	// position; they are not repeated in [User Messages].
-	messages := ExtractUserMessages(input.Blocks)
-	early := messages
-	if input.HasEarlyRequests {
-		early = nil
-	} else if len(early) > EarlyRequestsKept {
-		early = early[:EarlyRequestsKept]
-	}
 	return SectionData{
-		EarlyRequests:   early,
 		FilesAndChanges: formatFileActivity(input.Blocks, input.FileOps),
 		Commits:         FormatCommits(ExtractCommits(input.Blocks), 8),
-		UserMessages:    KeepNewestUserMessages(messages[len(early):]),
+		UserMessages:    KeepNewestUserMessages(ExtractUserMessages(input.Blocks)),
 		TrackedCommands: FormatTrackedCommands(ExtractTrackedCommands(input.Blocks, input.TrackCommands)),
 		BriefTranscript: StringifyBrief(BuildBriefSections(briefBlocks)),
 	}

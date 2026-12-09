@@ -29,7 +29,7 @@ type NormalizedBlock struct {
 	Text string
 	// Injected is types.ts `injected`: the text came from an extension
 	// custom_message rather than from the user. It renders in the brief but is
-	// not read into [Early Session Requests] or [User Messages].
+	// not read into [User Messages].
 	Injected bool
 	// Name is a tool call's name or a tool result's tool name.
 	Name string
@@ -90,12 +90,9 @@ const (
 
 // SectionData is src/sections.ts SectionData: everything formatSummary renders.
 type SectionData struct {
-	// EarlyRequests is the session's first user messages, pinned across
-	// compactions (extract/user-messages.ts).
-	EarlyRequests   []string
 	FilesAndChanges []string
 	Commits         []string
-	// UserMessages is the newest user messages after the early requests.
+	// UserMessages is the newest user messages.
 	UserMessages []string
 	// TrackedCommands is populated only when settings.trackCommands is
 	// non-empty (see settings.go).
