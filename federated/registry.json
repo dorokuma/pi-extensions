@@ -193,7 +193,7 @@
         "installScript": null,
         "installDestEnv": null
       },
-      "note": "PiG 原生 Go 扩展；原 exclude-tools-guard 改名升级，职责已从工具隔离扩展为工具隔离 + bash 只读滥用守卫（拦截 pig 用 bash 做只读文件读取/文本搜索，引导读原生 read/grep/codemode）。hosted exclude-tools-guard（TS）条目已移除，避免 install.sh --all 把摘掉 bash/grep/find/ls 的旧 TS 装回"
+      "note": "PiG 原生 Go 扩展；原 exclude-tools-guard 改名。职责：子代理 fail-closed 身份识别、按角色排除工具（子代理排除 jev_check/ask_user_question）、清理子代理 <addendum> 提示；不含 bash 事后拦截——读写/检索由 codemode.mode = \"only\" 与 +grep/+find/+ls 原生工具全面解禁的结构性方案治本。hosted exclude-tools-guard（TS）条目已移除，避免 install.sh --all 把摘掉 bash/grep/find/ls 的旧 TS 装回"
     },
     {
       "name": "jev-gate-go",

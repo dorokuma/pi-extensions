@@ -4,37 +4,16 @@
 
 ### Upgrade / Migration
 
-- **从 `exclude-tools-guard` 升级到 `tool-guard`**：升级前请先移除旧软链 `/root/.pig/agent/extensions/exclude-tools-guard` 以及任何残留的 `exclude-tools-guard.ts`，再新建指向本组件 `tool-guard` 的软链；避免新旧扩展并存导致事件重复注册。`federated/registry.json` 已是唯一数据源，分发同步仍走 `bash install.sh`，不直写 live 目录。
-
-### Fixed
-
-- 修复 `tokenize` 对裸 `(` / `)` / `>(...)` / `<(...)` / `{}` 的死循环挂死，加入每轮迭代 `pos` 必须前进的防呆守卫；`$((...))` 识别为算术字面量而不是命令替换。
-- 修复空词 `''` / `""` 被 `path.Base("")` 误判为 `.`（source）导致整句放行；空段不再丢弃已有命中。
-- 修复 heredoc 消费时机（声明行剩余 token 继续解析）、`<<` 精确匹配 / `<<-` 仅剥前导 tab、以及终止行后的语句边界。
-- 修复命令选项语义：`command -v/-V` 查询放行、`--help` / `--version` / `rg -V` / `rg --files` 放行（`grep -h` 仍为 `--no-filename`）；`sed` 组合短旗标与所有就地修改形式、`tail` 跟随旗标、`bash/sh -c` 组合短旗标、`echo`/`printf` 多替换逐一分析；`2>&1` / `<&3` fd 复制不再吞掉后续操作数。
-- 从审计日志与 `reason` 中移除原命令回显，防止凭据或敏感搜索词进入日志。
-- 按 `sessionID` 隔离工具快照与 codemode 降级位（`sessions map[string]*sessionState` + `sync.RWMutex`），移除实例级单例游标；无法确定 session 时使用保守默认且不写共享槽位。
-- 管道首段为纯辅助段时继续检查后续带文件/目录操作数的被禁读取器/搜索器；`tee` / `xargs` 从 `sideEffectExternal` 移除，不再洗白 `cat a.go | tee /dev/null`。
-- `onCodemodeResult` 仅在 `isError` 且首行以 `Script failed` 开头、`Script sandbox failed:` 出现在末尾 `Script error:` 宿主诊断段内时置降级（脚本输出/`<console_output>` 中的同名文本不降级）；引导文案区分 codemode 激活/降级与嵌套调用。
-- 移除 `reflect` 反射读 SDK 私有字段；改用官方持锁 `ctx.GetSessionID()`：无已注册会话时冷路径零 RPC 走保守默认；普通事件上下文读取本地副本零 RPC，stale/错误时回退保守默认。
-- 统一各命令选项游标（附着/独立值、`--` 后位置参数）：查询旗标只在真实选项位判定；读取族精准扣除选项值/脚本参数算 `hasData`；搜索族全参数扫描并区分管道首段（无操作数也拦）与下游（纯 stdin 过滤放行）。
-- 替换集合改三态判定：未知/复杂命令整句 Fail-Open；单层替换判定先于查询旗标提前返回；纯赋值严格限 `depth == 0`。
-- `scanWord` 转义字符同样置 quoted；多位十进制 fd 前缀与复制目标完整识别（`10>out` / `10>&2` 不再吞掉操作数，`\1>out` 仍按文件名拦截）。
+- **从 `exclude-tools-guard` 升级到 `tool-guard`**：`federated/registry.json` 是唯一数据源，hosted `exclude-tools-guard`（TS）条目已随改名移除，`tool-guard` 以 native Go 扩展条目登记（`category: native`，`targetPath` = `/root/.pig/agent/extensions/tool-guard`）。`bash install.sh` 只管理 hosted/federated 扩展，不按名安装 native 扩展（对 native 条目直接拒绝：`refusing to install native Go extension`），native Go 扩展由 PiG 按 `<destDir>/<destName>/go.mod` 加载。升级核查本地状态用只读审计：`bash install.sh --audit`，`tool-guard` 行应显示 `NATIVE — native Go active (/root/.pig/agent/extensions/tool-guard)`；若 dest-dir 内仍残留旧 `exclude-tools-guard` 软链或旧 `exclude-tools-guard.ts`，可在 `bash install.sh --audit` 输出的 `UNREGISTERED_ENTRY` 明细中核对：软链先按文件类型匹配，即使名称以 `.ts` 结尾也列为 `WARN: UNREGISTERED — symlink entry in dest-dir`；顶层普通 `.ts` 文件归入 `other *.ts`，除明细行外还在汇总中额外提示 `WARN: unregistered *.ts`。严禁直写 live 目录 `/root/.pig/agent/extensions/`，也不要保留旧 `exclude-tools-guard.ts`，避免新旧扩展并存导致事件重复注册。
 
 ### Changed
 
 - **改名 `go/exclude-tools-guard` → `go/tool-guard`**：Go module 路径、`package toolguard`、`sdk.New("tool-guard")`、packed-cell 成员键夹具（`PIG_EXT_SOCKET_TOOL_GUARD`）全仓同步；`go/go.work`、`go/jev-gate`、`federated/registry.json` 联动收口。身份解析/工具排除核心能力（`ResolveAgentIdentity`、`IsSubagentSession`、`FilterActiveTools`、`EnforceToolExclusions`、`CleanPromptOptions`、`StripAddendumBlock`、`DetectSubprocessForm` 等）完整保留，`DetectSubprocessForm` 仍按 `PIG_EXT_SOCKET_` 前缀扫描。
-- **职责扩展**：从「工具隔离守卫」升级为「工具隔离 + bash 只读滥用守卫」。
+- **职责收敛为三项核心能力**：本组件只负责子代理 fail-closed 身份识别、按角色排除工具（子代理排除 `jev_check` / `ask_user_question`）与清理子代理 `<addendum>` 提示；`Extension()` 仅注册 `session_start` 与 `before_agent_start` 两个事件。
 
-### Added
+### Removed
 
-- **bash 只读滥用拦截引擎**（`bash_guard.go` + `bash_guard_test.go`）：根治 `pig` 执行体滥用 `bash` 做只读文件读取/文本搜索（`cat`/`sed -n`/`head`/`tail`/`nl`/`grep`/`rg`/`awk NR 切片`/`less`/`bat` 等）。
-  - 仅挂 `tool_call`（bash）与 `tool_result`（codemode），**不挂** `user_bash`；无已注册会话时冷路径零 RPC 走保守默认；普通事件上下文读取本地副本零 RPC，stale/错误时回退保守默认；活动工具集快照只在 `session_start` / `before_agent_start` 更新。
-  - 纯 Go shell 词法分析，零外部依赖，Fail-Open：引号/转义/注释/重定向/heredoc/`;`/`&&`/`||`/`|`/`\n` 全处理；剥 `VAR=val` 与 `sudo`/`env`/`command`/`time`/`nohup` 包装；绝不子串匹配（`git grep`/`git show` 放行）；单层 `bash -c`/`$(...)`/反引号剥离。
-  - 管道首段决定：`git diff | grep foo`、`make check | tail`、`ps aux | grep pig` 放行；上游命中时下游过滤器不洗白；`cat a.sql | psql` 等外部汇（psql/mysql/curl/ssh 等）下沉放行，而 `tee` / `xargs` 仍视为回显/中转，保持拦截。
-  - 模式开关 `PIG_BASH_READ_GUARD`（off/audit/enforce，默认 enforce，无 strict，解析异常 Fail-Open）；`DISPATCH_ROLE=verifier` 默认豁免（显式 enforce 覆盖）；仅读进程环境，命令行 `DISPATCH_ROLE=verifier cat f` 前缀无效。
-  - `codemode` 降级状态机（按 sessionID，并发安全）：仅 `isError && Script sandbox failed` 置降级，`Script completed` 清除；引导文案区分嵌套（不提示新开 codemode）、单次读取/搜索、多次聚合。
-  - `find`、`if`/`for`/`while`/`case`、`python -c`、`<(...)` 进程替换等复杂结构 v1 明确 Fail-Open 放行。
+- **移除 bash 只读滥用事后拦截引擎**（`bash_guard.go` + `bash_guard_test.go`）：含 `tool_call`(bash) 拦截、`tool_result`(codemode) 降级状态机、`PIG_BASH_READ_GUARD` 模式开关、按 `sessionID` 的活动工具集快照与 shell 词法分析/审计日志代码，`tool-guard` 内不再保留任何 bash 拦截逻辑。治本方案改为结构性约束：`codemode.mode = "only"` 引导用 codemode 批量聚合 `tools.read` / `tools.grep`，同时 `+grep` / `+find` / `+ls` 原生工具全面解禁，不再依赖 `bash` 事后拦截。
 
 
 ## [0.4.1] - 2026-12-08
