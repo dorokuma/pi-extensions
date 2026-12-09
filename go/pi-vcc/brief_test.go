@@ -284,7 +284,7 @@ func TestToolOneLiner(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := toolOneLiner(test.tool, test.args); got != test.want {
+			if got := toolOneLiner(NormalizedBlock{Kind: KindToolCall, Name: test.tool, Args: test.args}); got != test.want {
 				t.Fatalf("toolOneLiner(%q, %v) = %q, want %q", test.tool, test.args, got, test.want)
 			}
 		})

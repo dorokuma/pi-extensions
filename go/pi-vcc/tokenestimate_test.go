@@ -153,6 +153,7 @@ func TestLoadSettings(t *testing.T) {
   "trackCommands": [" go ", "go", "", "docker"],
   "skipForProviders": ["openai", 42, "anthropic"],
   "skipCustomTypes": "ctx_kb://index/1",
+  "continueAfterThresholdCompact": false,
   "debug": 1
 }`
 	if err := os.WriteFile(path, []byte(raw), 0o644); err != nil {
@@ -163,7 +164,7 @@ func TestLoadSettings(t *testing.T) {
 		t.Fatal("overrideDefaultCompaction:false was not honoured")
 	}
 	// Non-truthy defaults stay for untouched keys.
-	if !got.SmartKeepTail || !got.ContinueAfterThresholdCompact {
+	if !got.SmartKeepTail {
 		t.Fatalf("untouched defaults were changed: %+v", got)
 	}
 	// A non-boolean truthy JSON value turns a boolean on (JS truthiness).

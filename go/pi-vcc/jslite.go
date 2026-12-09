@@ -1,4 +1,4 @@
-// Package pivcc is a Go port of @sting8k/pi-vcc 0.10.2 (an algorithmic
+// Package pivcc is a Go port of @sting8k/pi-vcc 0.13.1 (an algorithmic
 // conversation compactor for pi) plus the two local patches that ship with it
 // on eqi12:
 //

@@ -133,7 +133,6 @@ func TestCapBrief_CutsAtASectionHeader(t *testing.T) {
 
 func TestFormatSummary_SectionsAndOrder(t *testing.T) {
 	data := SectionData{
-		EarlyRequests:   []string{"fix auth"},
 		FilesAndChanges: []string{"Modified: a.go"},
 		Commits:         []string{"abc1234: fix"},
 		TrackedCommands: []string{"git: status"},
@@ -142,7 +141,7 @@ func TestFormatSummary_SectionsAndOrder(t *testing.T) {
 	}
 	got := FormatSummary(data, FormatSummaryOptions{})
 	wantOrder := []string{
-		"[Early Session Requests]", "[Files And Changes]", "[Commits]", "[Tracked Commands]",
+		"[Files And Changes]", "[Commits]", "[Tracked Commands]",
 		"[User Messages]",
 	}
 	lastIdx := -1
@@ -173,11 +172,11 @@ func TestFormatSummary_SectionsAndOrder(t *testing.T) {
 }
 
 func TestFormatSummary_EmptySectionsAreOmitted(t *testing.T) {
-	got := FormatSummary(SectionData{EarlyRequests: []string{"x"}}, FormatSummaryOptions{})
+	got := FormatSummary(SectionData{UserMessages: []string{"x"}}, FormatSummaryOptions{})
 	if strings.Contains(got, "[Commits]") {
 		t.Fatalf("an empty section was rendered:\n%s", got)
 	}
-	if !strings.HasPrefix(got, "[Early Session Requests]\n- x") {
+	if !strings.HasPrefix(got, "[User Messages]\n- x") {
 		t.Fatalf("unexpected summary: %q", got)
 	}
 }
@@ -193,7 +192,7 @@ func TestFormatSummary_CapBriefTranscriptOption(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		lines = append(lines, "line "+jsNumberString(float64(i)))
 	}
-	data := SectionData{EarlyRequests: []string{"goal"}, BriefTranscript: strings.Join(lines, "\n")}
+	data := SectionData{UserMessages: []string{"goal"}, BriefTranscript: strings.Join(lines, "\n")}
 	capped := FormatSummary(data, FormatSummaryOptions{})
 	uncapped := FormatSummary(data, FormatSummaryOptions{CapBriefTranscript: boolPtr(false)})
 	if jsLen(capped) >= jsLen(uncapped) {

@@ -360,13 +360,13 @@ func (h *pivccHost) setModel(provider, model string) {
 func (h *pivccHost) setSettings(values map[string]any) {
 	h.t.Helper()
 	merged := map[string]any{
-		"overrideDefaultCompaction":     true,
-		"smartKeepTail":                 true,
-		"continueAfterThresholdCompact": true,
-		"debug":                         false,
-		"skipForProviders":              []any{},
-		"skipCustomTypes":               []any{},
-		"trackCommands":                 []any{},
+		"overrideDefaultCompaction": true,
+		"summarizeBranches":         true,
+		"smartKeepTail":             true,
+		"debug":                     false,
+		"skipForProviders":          []any{},
+		"skipCustomTypes":           []any{},
+		"trackCommands":             []any{},
 	}
 	for key, value := range values {
 		merged[key] = value
@@ -473,16 +473,17 @@ func TestExtension_RegistersCommandsToolAndEvents(t *testing.T) {
 		t.Fatalf("schema type = %v", params["type"])
 	}
 
-	// before-compact.ts registers four handlers; index.ts adds no more.
+	// before-compact.ts registers three handlers (context, session_before_compact, session_compact)
+	// and before-tree.ts registers one (session_before_tree) (#36, #76).
 	for _, name := range []string{
-		sdk.EventContext, sdk.EventBeforeAgentStart, sdk.EventSessionBeforeCompact, sdk.EventSessionCompact,
+		sdk.EventContext, sdk.EventSessionBeforeCompact, sdk.EventSessionCompact, sdk.EventSessionBeforeTree,
 	} {
 		if h.handlers[name] == 0 {
 			t.Fatalf("no handler for %q (handlers: %v)", name, h.handlers)
 		}
 	}
 	if len(h.handlers) != 4 {
-		t.Fatalf("handlers = %v, want exactly the four before-compact ones", h.handlers)
+		t.Fatalf("handlers = %v, want exactly the four lifecycle handlers", h.handlers)
 	}
 }
 
@@ -779,26 +780,4 @@ func TestExtension_ContextStripsAutoContinueMarker(t *testing.T) {
 	h.event(sdk.EventContext, map[string]any{"messages": []any{
 		map[string]any{"role": "user", "content": "nothing to strip"},
 	}})
-}
-
-// TestExtension_BeforeAgentStartClearsPendingContinue wires the second handler:
-// a scheduled continue is cancelled once the agent starts.
-//
-// The end state is what the test pins: both a cleared timer and one that
-// already fired leave pendingAutoContinue nil, so the assertion holds either
-// way (extstate_test.go pins the clear itself).
-func TestExtension_BeforeAgentStartClearsPendingContinue(t *testing.T) {
-	h := newHost(t)
-	state := extStateOf(h.ext)
-	state.scheduleAutoContinue(h.ext, sdk.Context{})
-	response := h.event(sdk.EventBeforeAgentStart, map[string]any{"systemPromptOptions": map[string]any{}})
-	if response["error"] != nil {
-		t.Fatalf("before_agent_start failed: %#v", response["error"])
-	}
-	state.mu.Lock()
-	timer := state.pendingAutoContinue
-	state.mu.Unlock()
-	if timer != nil {
-		t.Fatal("the pending continue survived the agent start")
-	}
 }

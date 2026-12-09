@@ -79,32 +79,29 @@ func TestSplitSummary_NoLeadingHeader(t *testing.T) {
 	}
 }
 
-func TestMergeHeaderSection_EarlyRequestsDedupAndCap(t *testing.T) {
-	prev := "[Early Session Requests]\n- a\n- b"
-	fresh := "[Early Session Requests]\n- b\n- c"
-	got := mergeHeaderSection(earlyHeader, prev, fresh)
-	// Union without duplicate b, then the 8-line cap applied from the tail.
-	want := "[Early Session Requests]\n- a\n- b\n- c"
+func TestMergeHeaderSection_CommitsDedupAndCap(t *testing.T) {
+	prev := "- a\n- b"
+	fresh := "- b\n- c"
+	got := mergeHeaderSection("Commits", prev, fresh)
+	want := "[Commits]\n- a\n- b\n- c"
 	if got != want {
 		t.Fatalf("mergeHeaderSection = %q, want %q", got, want)
 	}
 
-	// Nine distinct requests cap to the last eight. Both sides must be non-empty:
-	// with an empty prev, mergeHeaderSection returns fresh verbatim (the TS
-	// `if (!prev) return fresh`), so the cap is applied on a real merge.
+	// Nine distinct entries cap to the last eight.
 	many := make([]string, 0, 9)
 	for i := 0; i < 9; i++ {
 		many = append(many, "- g"+jsNumberString(float64(i)))
 	}
-	capped := mergeHeaderSection(earlyHeader, "[Early Session Requests]\n- seed", strings.Join(many, "\n"))
+	capped := mergeHeaderSection("Commits", "- seed", strings.Join(many, "\n"))
 	if lines := jsSplitLines(capped); len(lines) != 9 { // header + 8
-		t.Fatalf("capped Early Session Requests has %d lines, want 9:\n%s", len(lines), capped)
+		t.Fatalf("capped section has %d lines, want 9:\n%s", len(lines), capped)
 	}
 	if !strings.Contains(capped, "- g8") || strings.Contains(capped, "- g0\n") || strings.HasSuffix(capped, "- g0") {
 		t.Fatalf("the cap kept the wrong end:\n%s", capped)
 	}
 	// An unmerged pass-through keeps everything, per the TS short-circuit.
-	if passthrough := mergeHeaderSection(earlyHeader, "", strings.Join(many, "\n")); jsSplitLines(passthrough)[0] != "- g0" {
+	if passthrough := mergeHeaderSection("Commits", "", strings.Join(many, "\n")); jsSplitLines(passthrough)[0] != "- g0" {
 		t.Fatalf("the pass-through path truncated the input:\n%s", passthrough)
 	}
 }
@@ -189,42 +186,11 @@ func TestDedupCommitLines(t *testing.T) {
 	}
 }
 
-// TestPinnedEarlyRequests_FromEarlySection pins the first summary's requests
-// being kept as they are.
-func TestPinnedEarlyRequests_FromEarlySection(t *testing.T) {
-	prev := "[Early Session Requests]\n- first request\n- second request\n- third request\n- fourth request"
-	got := pinnedEarlyRequests(prev)
-	want := []string{"- first request", "- second request", "- third request"}
-	if len(got) != len(want) {
-		t.Fatalf("pinnedEarlyRequests = %#v, want %#v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("pinnedEarlyRequests = %#v, want %#v", got, want)
-		}
-	}
-}
-
-// TestPinnedEarlyRequests_OldSessionGoalDegrades pins the 0.11.0 compatibility
-// path: a previous summary written by 0.10.2 has no [Early Session Requests],
-// so its first real [Session Goal] line is pinned instead.
-func TestPinnedEarlyRequests_OldSessionGoalDegrades(t *testing.T) {
-	prev := "[Session Goal]\n- [Scope change]\n- port the extractor to Go\n- keep the patch"
-	got := pinnedEarlyRequests(prev)
-	if len(got) != 1 || got[0] != "- port the extractor to Go" {
-		t.Fatalf("pinnedEarlyRequests = %#v, want the first real goal line", got)
-	}
-	// A summary with neither section pins nothing.
-	if got := pinnedEarlyRequests("[Commits]\n- abc1234: x"); len(got) != 0 {
-		t.Fatalf("pinnedEarlyRequests = %#v, want nothing", got)
-	}
-}
-
 // TestUnwrapSection pins unwrapSection(): a wrapped item's continuation lines
 // are rejoined before a merge reads the item.
 func TestUnwrapSection(t *testing.T) {
-	text := "[Early Session Requests]\n- a very long request\n  continued on the next line\n\n[Commits]\n- abc: x"
-	got := unwrapSection(text, "Early Session Requests")
+	text := "[User Messages]\n- a very long request\n  continued on the next line\n\n[Commits]\n- abc: x"
+	got := unwrapSection(text, "User Messages")
 	if strings.Contains(got, "\n  ") {
 		t.Fatalf("the continuation line was not rejoined: %q", got)
 	}
@@ -233,49 +199,23 @@ func TestUnwrapSection(t *testing.T) {
 	}
 }
 
-// TestMergePrevious_PinsTheEarlyRequests pins the 0.11.0 rule: the first
-// summary sets the early requests and every later compaction keeps them, so the
-// fresh session's own first messages are not re-collected.
-func TestMergePrevious_PinsTheEarlyRequests(t *testing.T) {
-	prev := "[Early Session Requests]\n- the original task book" + patchSep + "[user]\nold"
-	fresh := "[Early Session Requests]\n- a later message" + patchSep + "[user]\nnew"
+// TestMergePrevious_DropsLegacySections pins #67: [Session Goal] and
+// [Early Session Requests] from older summaries are dropped on merge.
+func TestMergePrevious_DropsLegacySections(t *testing.T) {
+	prev := "[Session Goal]\n- legacy goal\n\n[Early Session Requests]\n- the original task book\n\n[User Messages]\n- old msg" + patchSep + "[user]\nold"
+	fresh := "[User Messages]\n- new msg" + patchSep + "[user]\nnew"
 	got := mergePrevious(prev, fresh, mergePreviousOptions{})
-	if !strings.Contains(got, "[Early Session Requests]\n- the original task book") {
-		t.Fatalf("the pinned early requests were lost:\n%s", got)
+	if strings.Contains(got, "[Session Goal]") || strings.Contains(got, "[Early Session Requests]") {
+		t.Fatalf("legacy sections survived merge:\n%s", got)
 	}
-	if strings.Contains(got, "a later message") {
-		t.Fatalf("a fresh early request replaced the pinned ones:\n%s", got)
-	}
-	if !strings.Contains(got, "[user]\nold") || !strings.Contains(got, "[user]\nnew") {
-		t.Fatalf("the brief did not roll forward:\n%s", got)
+	if !strings.Contains(got, "- old msg") || !strings.Contains(got, "- new msg") {
+		t.Fatalf("User Messages did not merge:\n%s", got)
 	}
 }
 
-// TestCompile_HasEarlyRequestsSkipsTheFreshOnes pins hasEarlyRequests: with a
-// previous summary that already holds early requests, this compaction's first
-// user messages stay ordinary [User Messages].
-func TestCompile_HasEarlyRequestsSkipsTheFreshOnes(t *testing.T) {
-	previous := WrapLongLinesDefault("[Early Session Requests]\n- the original task book" + patchSep + "[user]\nold")
-	got := Compile(CompileInput{
-		Messages: []map[string]any{
-			{"role": "user", "content": "a follow-up question about the parser"},
-			{"role": "assistant", "content": "looking at it"},
-		},
-		PreviousSummary:    previous,
-		HasPreviousSummary: true,
-	})
-	if !strings.Contains(got, "[Early Session Requests]\n- the original task book") {
-		t.Fatalf("the pinned early requests were lost:\n%s", got)
-	}
-	if !strings.Contains(got, "[User Messages]\n- a follow-up question about the parser") {
-		t.Fatalf("the follow-up did not become a user message:\n%s", got)
-	}
-}
-
-// TestCompile_FirstCompactionCollectsEarlyRequests pins the other side: with no
-// previous summary the first three user messages are the early requests and are
-// not repeated in [User Messages].
-func TestCompile_FirstCompactionCollectsEarlyRequests(t *testing.T) {
+// TestCompile_FirstCompactionAllUserMessagesInUserMessages pins #67:
+// user messages are listed directly in [User Messages] with no [Early Session Requests].
+func TestCompile_FirstCompactionAllUserMessagesInUserMessages(t *testing.T) {
 	got := Compile(CompileInput{Messages: []map[string]any{
 		{"role": "user", "content": "first request: port the extractor"},
 		{"role": "assistant", "content": "on it"},
@@ -283,17 +223,13 @@ func TestCompile_FirstCompactionCollectsEarlyRequests(t *testing.T) {
 		{"role": "user", "content": "third request: add the tests"},
 		{"role": "user", "content": "fourth request: update the docs"},
 	}})
-	if !strings.Contains(got, "[Early Session Requests]\n- first request: port the extractor") {
-		t.Fatalf("the early requests were not collected:\n%s", got)
+	if strings.Contains(got, "[Early Session Requests]") {
+		t.Fatalf("[Early Session Requests] should not be emitted:\n%s", got)
 	}
-	if !strings.Contains(got, "- fourth request: update the docs") {
-		t.Fatalf("the fourth request is missing from [User Messages]:\n%s", got)
-	}
-	// The header part is what the merge owns; the brief transcript keeps every
-	// message verbatim, so only the part before the separator is counted.
-	head, _ := splitSummary(WrapLongLinesDefault(got))
-	if strings.Count(head, "first request: port the extractor") != 1 {
-		t.Fatalf("an early request was repeated in the header:\n%s", head)
+	for _, want := range []string{"first request: port the extractor", "fourth request: update the docs"} {
+		if !strings.Contains(got, "- "+want) {
+			t.Fatalf("missing %q in [User Messages]:\n%s", want, got)
+		}
 	}
 }
 
@@ -427,7 +363,7 @@ func TestCompile_EmptyInputIsEmpty(t *testing.T) {
 }
 
 func TestCompile_StripsPreviousNoteBeforeMerging(t *testing.T) {
-	previous := WrapLongLinesDefault("[Early Session Requests]\n- old" + patchSep + RecallNote)
+	previous := WrapLongLinesDefault("[User Messages]\n- old" + patchSep + RecallNote)
 	got := Compile(CompileInput{
 		Messages:           []map[string]any{{"role": "user", "content": "next task"}},
 		PreviousSummary:    previous,

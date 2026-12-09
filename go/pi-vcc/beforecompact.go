@@ -51,10 +51,6 @@ const (
 // AutoContinueCustomType is before-compact.ts AUTO_CONTINUE_CUSTOM_TYPE.
 const AutoContinueCustomType = "pi-vcc-auto-continue"
 
-// PiSelfResumeVersion is before-compact.ts PI_SELF_RESUME_VERSION: the first pi
-// that resumes the run by itself after an automatic compaction.
-var PiSelfResumeVersion = [3]int{0, 84, 4}
-
 // OwnCutCancelReason is before-compact.ts OwnCutCancelReason.
 type OwnCutCancelReason string
 
@@ -90,68 +86,6 @@ type OwnCutResult struct {
 	RequestedKeepUserTurns   int
 	KeepFallbackToCompactAll bool
 	BudgetCut                BudgetCutKind
-}
-
-// parseVersionCore is before-compact.ts parseVersionCore(): [major, minor,
-// patch] without prerelease/build suffixes, or ok=false.
-func parseVersionCore(version string) ([3]int, bool) {
-	trimmed := jsTrimSpace(version)
-	if strings.HasPrefix(trimmed, "v") || strings.HasPrefix(trimmed, "V") {
-		trimmed = trimmed[1:]
-	}
-	parts := strings.SplitN(trimmed, ".", 3)
-	if len(parts) != 3 {
-		return [3]int{}, false
-	}
-	var out [3]int
-	for i, part := range parts {
-		digits := ""
-		for j := 0; j < len(part); j++ {
-			c := part[j]
-			if c < '0' || c > '9' {
-				break
-			}
-			digits += string(c)
-		}
-		if digits == "" {
-			return [3]int{}, false
-		}
-		// Anything after the digits must be a prerelease/build marker, and only
-		// on the last component; `/^v?\d+\.\d+\.\d+(?:[-+].*)?$/` allows no
-		// other trailing characters.
-		rest := part[len(digits):]
-		if rest != "" && i != 2 {
-			return [3]int{}, false
-		}
-		if rest != "" && !strings.HasPrefix(rest, "-") && !strings.HasPrefix(rest, "+") {
-			return [3]int{}, false
-		}
-		value, ok := parseIntStrict(digits)
-		if !ok {
-			return [3]int{}, false
-		}
-		out[i] = value
-	}
-	return out, true
-}
-
-// ShouldScheduleAutoContinue is before-compact.ts shouldScheduleAutoContinue():
-// both keys must turn — the user's setting and a pi old enough to need the
-// fallback. An unreadable version fails safe to "no continue".
-func ShouldScheduleAutoContinue(settingEnabled bool, piVersion string) bool {
-	if !settingEnabled {
-		return false
-	}
-	running, ok := parseVersionCore(piVersion)
-	if !ok {
-		return false
-	}
-	for i := 0; i < 3; i++ {
-		if running[i] != PiSelfResumeVersion[i] {
-			return running[i] < PiSelfResumeVersion[i]
-		}
-	}
-	return false
 }
 
 // formatTokens is before-compact.ts formatTokens(): "1.2k" above 999.
@@ -272,18 +206,16 @@ func toLlmSafe(message map[string]any) []map[string]any {
 	return sdk.ConvertToLlm([]map[string]any{message})
 }
 
-// summarizerInputMessage is before-compact.ts's per-message conversion into the
-// summarizer input. convertToLlm turns an extension's custom_message and a
-// user-run `!cmd` (bashExecution) into plain user messages; 0.11.0 keeps a
-// `!cmd` as it is — the brief shows it as one `$ cmd (#N)` line (its output is
-// reachable through vcc_recall) and it is not read as user text — and marks a
-// custom_message injected so the early requests and [User Messages] read only
-// what the user wrote.
+// summarizerInputMessage is summary-messages.ts toSummaryMessage()'s conversion:
+// convertToLlm turns custom_message, branchSummary, compactionSummary and
+// bashExecution into plain user messages. Keep `!cmd` (bashExecution) intact
+// for the brief transcript, and mark custom / branchSummary / compactionSummary
+// injected so [User Messages] reads only what the user wrote (#67).
 func summarizerInputMessage(message, converted map[string]any) map[string]any {
 	switch messageRole(message) {
 	case "bashExecution":
 		return message
-	case "custom":
+	case "custom", "branchSummary", "compactionSummary":
 		out := make(map[string]any, len(converted)+1)
 		for key, value := range converted {
 			out[key] = value

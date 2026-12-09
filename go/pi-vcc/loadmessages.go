@@ -12,15 +12,31 @@ type LoadedMessages struct {
 	RawMessages []map[string]any
 }
 
-// LoadAllMessages is load-messages.ts loadAllMessages(): every counted message
-// entry of the session file, rendered and raw, numbered by the shared global
-// index rule.
-//
-// allowedEntryIDs, when non-nil, keeps only entries it holds. role:"system"
-// entries still occupy an index but are never rendered or searched.
+// ExtensionMessageOptions configures loading custom_message entries under
+// neighbouring #N indices (#77).
+type ExtensionMessageOptions struct {
+	SkipTypes []string
+}
+
+// LoadAllMessages is load-messages.ts loadAllMessages(sessionFile, full, allowedEntryIDs).
 func LoadAllMessages(sessionFile string, full bool, allowedEntryIDs map[string]bool) LoadedMessages {
+	return LoadAllMessagesWithOptions(sessionFile, full, allowedEntryIDs, nil)
+}
+
+// LoadAllMessagesWithOptions loads counted messages and, when extOpts is
+// non-nil, extension custom_messages placed under neighbouring #N entries (#77).
+func LoadAllMessagesWithOptions(sessionFile string, full bool, allowedEntryIDs map[string]bool, extOpts *ExtensionMessageOptions) LoadedMessages {
 	loaded := LoadedMessages{}
-	messageIndex := 0
+	places := newGlobalIndexBuilder()
+	waiting := make(map[string]map[string]any)
+
+	pushExtensionMessage := func(entry map[string]any, index int) {
+		if shown, ok := RenderExtensionMessage(entry, index, full); ok {
+			loaded.Rendered = append(loaded.Rendered, shown)
+			loaded.RawMessages = append(loaded.RawMessages, ExtensionMessage(entry))
+		}
+	}
+
 	_, _ = ForEachJSONLLine(sessionFile, func(line []byte) {
 		if len(line) == 0 {
 			return
@@ -29,19 +45,38 @@ func LoadAllMessages(sessionFile string, full bool, allowedEntryIDs map[string]b
 		if !ok {
 			return
 		}
-		// Counting rule shared with globalindices.go — both index spaces must
-		// agree by construction.
-		if !IsCountedMessageEntry(entry) {
+		place := places.addPlace(entry)
+		id, _ := entry["id"].(string)
+		onPath := allowedEntryIDs == nil || allowedEntryIDs[id]
+
+		if !place.HasIndex {
+			if extOpts == nil || !onPath {
+				return
+			}
+			customType, _ := entry["customType"].(string)
+			if !IsExtensionMessageEntry(entry) || containsStr(extOpts.SkipTypes, customType) {
+				return
+			}
+			if place.HasAfter {
+				pushExtensionMessage(entry, place.After)
+			} else if id != "" {
+				waiting[id] = entry
+			}
 			return
 		}
+
+		for _, wid := range place.Before {
+			if held, ok := waiting[wid]; ok {
+				delete(waiting, wid)
+				pushExtensionMessage(held, place.Index)
+			}
+		}
+
 		message, _ := entry["message"].(map[string]any)
-		id, _ := entry["id"].(string)
-		allowed := (allowedEntryIDs == nil || allowedEntryIDs[id]) && messageRole(message) != "system"
-		if allowed {
-			loaded.Rendered = append(loaded.Rendered, RenderMessage(message, messageIndex, full))
+		if onPath && messageRole(message) != "system" {
+			loaded.Rendered = append(loaded.Rendered, RenderMessage(message, place.Index, full))
 			loaded.RawMessages = append(loaded.RawMessages, message)
 		}
-		messageIndex++
 	})
 	return loaded
 }

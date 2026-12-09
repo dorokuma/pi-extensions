@@ -36,19 +36,33 @@ func ExtractPaths(args map[string]any) []string {
 	return out
 }
 
-// summarizeToolArgs is tool-args.ts summarizeToolArgs(): the first of
-// path / command / query, else the argument names. Extra paths of a multi-path
-// call are counted behind the first one (`path=a +2`).
+// ToolArgChars is tool-args.ts TOOL_ARG_CHARS: chars of a command, query or
+// script shown per call in recall lists; expand shows all of it (#74).
+const ToolArgChars = 300
+
+var textArgKeys = []string{"command", "query", "code"}
+
+// summarizeToolArgs is tool-args.ts summarizeToolArgs(args, false).
 func summarizeToolArgs(args map[string]any) string {
+	return summarizeToolArgsFull(args, false)
+}
+
+// summarizeToolArgsFull is tool-args.ts summarizeToolArgs(args, full):
+// path, else command/query/code (clipped at ToolArgChars when !full), else keys.
+func summarizeToolArgsFull(args map[string]any, full bool) string {
 	paths := ExtractPaths(args)
 	if len(paths) > 0 && paths[0] != "" {
 		return "path=" + paths[0] + morePathsSuffix(paths[1:])
 	}
-	if command, ok := args["command"].(string); ok {
-		return "command=" + command
-	}
-	if query, ok := args["query"].(string); ok {
-		return "query=" + query
+	for _, key := range textArgKeys {
+		value, ok := args[key].(string)
+		if !ok {
+			continue
+		}
+		if full || jsLen(value) <= ToolArgChars {
+			return key + "=" + value
+		}
+		return key + "=" + jsSlice(value, 0, ToolArgChars) + "\u2026"
 	}
 	return strings.Join(sortedKeys(args), ", ")
 }

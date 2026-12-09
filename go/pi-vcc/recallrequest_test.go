@@ -121,47 +121,17 @@ func TestFormatToolCallContent_NegativeLimitYieldsEmptyWindow(t *testing.T) {
 	}
 }
 
-// TestFormatToolCallContent_FullCapSlicesCodeUnits pins the :full cap: the 50KB
-// gate is a UTF-8 byte comparison (`Buffer.byteLength(body, "utf8") >
-// MAX_FULL_BYTES`), the cut is `body.slice(0, MAX_FULL_BYTES)` in UTF-16 code
-// units, and the reported shortfall stays a byte difference. Cutting Go bytes
-// instead would leave half of a multi-byte character at the cut — invalid UTF-8
-// — and split a surrogate pair.
-func TestFormatToolCallContent_FullCapSlicesCodeUnits(t *testing.T) {
-	head := strings.Repeat("a", drillMaxFullBytes-1)
-	tests := []struct {
-		name        string
-		body        string
-		wantVisible string
-	}{
-		{
-			name:        "three byte rune at the boundary",
-			body:        head + "语" + "tail",
-			wantVisible: head + "语",
-		},
-		{
-			name: "surrogate pair at the boundary",
-			body: head + "🙂" + "tail",
-			// The cut falls between the pair's two code units. A lone surrogate
-			// cannot live in a Go string, so jsFromUnits emits U+FFFD — the very
-			// bytes Node writes when it encodes that lone surrogate.
-			wantVisible: head + "\uFFFD",
-		},
+// TestFormatToolCallContent_FullReturnsUntruncated pins #68: formatToolCallContent
+// no longer imposes a separate 50KB check; runRecall's capOutput enforces the byte cap.
+func TestFormatToolCallContent_FullReturnsUntruncated(t *testing.T) {
+	body := strings.Repeat("a", RecallOutputBytes+100) + "语"
+	got := formatToolCallContent(drillCall(body), 7, true, 0, false, 0, false)
+	want := "File: notes.md\nTool: write\n\n" + body
+	if got != want {
+		t.Fatalf(":full output mismatch (len %d vs %d)", len(got), len(want))
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got := formatToolCallContent(drillCall(test.body), 7, true, 0, false, 0, false)
-			want := "File: notes.md\nTool: write\n\n" + test.wantVisible + "\n\n... (" +
-				strconv.Itoa(len(test.body)-drillMaxFullBytes) +
-				" more bytes — file exceeds 50KB display limit. Use #7:notes.md:30 for next page.)"
-			if got != want {
-				t.Fatalf(":full output mismatch\n got: %q\nwant: %q", got, want)
-			}
-			if !utf8.ValidString(got) {
-				t.Fatalf(":full cut produced invalid UTF-8: %x", got[len(got)-40:])
-			}
-		})
-	}
+	_ = strconv.Itoa
+	_ = utf8.ValidString
 }
 
 // ── toIndex / indexList ─────────────────────────────────────────────────────

@@ -29,13 +29,11 @@ type RankedCompileInput struct {
 	Ranking *BriefRankingOptions
 }
 
-// earlyHeader is summarize.ts EARLY: the section the first summary pins and
-// every later compaction keeps as it is.
-const earlyHeader = "Early Session Requests"
-
 // headerNames is summarize.ts HEADER_NAMES, in rendering order.
+// A section missing here is dropped on merge, e.g. [Session Goal] or
+// [Early Session Requests] from an older version.
 var headerNames = []string{
-	earlyHeader, "Files And Changes", "Commits", "Tracked Commands", "User Messages",
+	"Files And Changes", "Commits", "Tracked Commands", "User Messages",
 }
 
 // summarySeparator is summarize.ts SEPARATOR.
@@ -105,35 +103,6 @@ func isCleanLine(line string) bool {
 // continuation lines before a merge reads only "- " lines.
 func unwrapSection(text, header string) string {
 	return rejoinWrappedSection(sectionOf(text, header))
-}
-
-// goalMarkerRe is pinnedEarlyRequests()'s `/^- \[[^\]]*\]$/`: a
-// "- [skill: x]" / "- [Scope change]" marker line rather than a real request.
-var goalMarkerRe = mustCompile(`^- \[[^\]]*\]$`)
-
-// pinnedEarlyRequests is summarize.ts pinnedEarlyRequests(): the previous
-// summary's early requests, kept as they are: the first summary sets them. An
-// older version's [Session Goal] gives its first real line (not a
-// "- [skill: x]" / "- [Scope change]" marker).
-func pinnedEarlyRequests(prev string) []string {
-	early := make([]string, 0, EarlyRequestsKept)
-	for _, line := range jsSplitLines(unwrapSection(prev, earlyHeader)) {
-		if isCleanLine(line) {
-			early = append(early, line)
-		}
-	}
-	if len(early) > 0 {
-		if len(early) > EarlyRequestsKept {
-			early = early[:EarlyRequestsKept]
-		}
-		return early
-	}
-	for _, line := range jsSplitLines(unwrapSection(prev, "Session Goal")) {
-		if isCleanLine(line) && !goalMarkerRe.MatchString(line) {
-			return []string{line}
-		}
-	}
-	return nil
 }
 
 // commitsCap is summarize.ts COMMITS_CAP.
@@ -452,15 +421,9 @@ func isLineTerminatorOrSpaceByte(c byte) bool {
 // mergePrevious is summarize.ts mergePrevious().
 func mergePrevious(prev, fresh string, options mergePreviousOptions) string {
 	// Merge header sections.
-	early := pinnedEarlyRequests(prev)
 	headers := make([]string, 0, len(headerNames))
 	for _, header := range headerNames {
-		merged := ""
-		if header == earlyHeader && len(early) > 0 {
-			merged = "[" + earlyHeader + "]\n" + strings.Join(early, "\n")
-		} else {
-			merged = mergeHeaderSection(header, unwrapSection(prev, header), unwrapSection(fresh, header))
-		}
+		merged := mergeHeaderSection(header, unwrapSection(prev, header), unwrapSection(fresh, header))
 		if merged != "" {
 			headers = append(headers, merged)
 		}
@@ -506,12 +469,9 @@ func compileWithBriefBlocks(input CompileInput, options compileWithBriefBlocksOp
 		briefBlocks = options.briefBlocksFor(blocks)
 	}
 	// Strip any legacy RECALL_NOTE baked into prev summary (pre-fix format)
-	// so merge doesn't re-stack it inside the brief. TS's `prev` is
-	// `string | undefined`: the flag below is its definedness, which decides
-	// hasEarlyRequests, while a non-empty string decides the merge.
-	prevDefined := input.HasPreviousSummary && input.PreviousSummary != ""
+	// so merge doesn't re-stack it inside the brief.
 	prev := ""
-	if prevDefined {
+	if input.HasPreviousSummary && input.PreviousSummary != "" {
 		prev = StripRecallNote(input.PreviousSummary)
 	}
 	capFresh := true
@@ -519,11 +479,10 @@ func compileWithBriefBlocks(input CompileInput, options compileWithBriefBlocksOp
 		capFresh = *options.capFreshBrief
 	}
 	data := BuildSections(BuildSectionsInput{
-		Blocks:           blocks,
-		BriefBlocks:      briefBlocks,
-		FileOps:          input.FileOps,
-		TrackCommands:    input.TrackCommands,
-		HasEarlyRequests: prevDefined && len(pinnedEarlyRequests(prev)) > 0,
+		Blocks:        blocks,
+		BriefBlocks:   briefBlocks,
+		FileOps:       input.FileOps,
+		TrackCommands: input.TrackCommands,
 	})
 	fresh := FormatSummary(data, FormatSummaryOptions{CapBriefTranscript: &capFresh})
 	merged := fresh

@@ -16,7 +16,7 @@ import (
 // summary always renders in this order. sectionCountOf asks summarize.sectionOf
 // for each of them, so a header only counts when it stands alone in the header
 // area.
-var reportSectionHeaders = []string{"Early Session Requests", "Files And Changes", "Commits", "User Messages"}
+var reportSectionHeaders = []string{"Files And Changes", "Commits", "User Messages"}
 
 // reportBriefSeparator is the `\n\n---\n\n` a summary joins its header area to
 // its brief transcript with. report.ts splits on it no more — briefLineCountOf
@@ -87,7 +87,6 @@ type CompactReportAfter struct {
 	EstimatedTokens      int
 	SectionCount         int
 	SummaryPreview       string
-	EarlyRequestsCount   int
 	BriefTranscriptLines int
 }
 
@@ -317,7 +316,7 @@ func probesOf(messages []map[string]any, summary string) []RecallProbe {
 		label string
 		text  string
 	}{
-		{"request", reportFirstOf(data.EarlyRequests)},
+		{"request", reportFirstOf(data.UserMessages)},
 		{"file", firstToolCallFile(blocks)},
 	}
 	rendered := make([]RenderedEntry, 0, len(messages))
@@ -365,7 +364,6 @@ func jsNumberFromFixed2(n float64) float64 {
 // describe what the compaction did.
 func BuildCompactReport(input CompileInput) CompactReport {
 	summary := Compile(input)
-	data := BuildSections(BuildSectionsInput{Blocks: Normalize(input.Messages, nil)})
 	inputChars := inputCharsOf(input.Messages)
 	summaryChars := jsLen(summary)
 	return CompactReport{
@@ -384,7 +382,6 @@ func BuildCompactReport(input CompileInput) CompactReport {
 			EstimatedTokens:      EstimateTokensFromChars(float64(summaryChars), 0),
 			SectionCount:         sectionCountOf(summary),
 			SummaryPreview:       summary,
-			EarlyRequestsCount:   len(data.EarlyRequests),
 			BriefTranscriptLines: briefLineCountOf(summary),
 		},
 		Compression: CompactReportCompression{
