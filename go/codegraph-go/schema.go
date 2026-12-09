@@ -5,7 +5,7 @@ import sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
 func toolDefinition() sdk.ToolDefinition {
 	return sdk.ToolDefinition{
 		Name: "codegraph", Label: "CodeGraph",
-		Description:   `CodeGraph: code search & call-graph analysis. Actions: search(pattern,[glob],[path]), files(glob,[path]), explore([query],[path]), callees(name,[file]), callers(name,[file]), impact(name,[file]), node(file|[name],[line]), status([path]), affected(files,[depth]), communities([path]), store_fact(targetFile,content), search_facts([query],[targetFile]). Common params: path, glob, max.`,
+		Description:   `CodeGraph: code search & call-graph analysis. Actions: search(pattern,[glob],[path]), files(glob,[path]), explore([query],[path]), callees(name,[file]), callers(name,[file]), impact(name,[file],[depth]), node(file|[name],[line]), status([path]), affected(files,[depth]), communities([path]), store_fact(targetFile,content), search_facts([query],[targetFile]). Common params: path, glob, max.`,
 		PromptSnippet: "Code search & call-graph analysis via unified action router",
 		PromptGuidelines: []string{
 			"Use codegraph with action='explore' FIRST for codebase/symbol overview. Empty query = project overview.",
@@ -37,7 +37,7 @@ func toolDefinition() sdk.ToolDefinition {
 			"offset":       sdk.Schema{"type": "number", "description": "node: 1-based start line"},
 			"limit":        sdk.Schema{"type": "number", "description": "node: max lines (cap 2000)"},
 			"skipCode":     sdk.Schema{"type": "boolean", "description": "explore: omit source code (default true)"},
-			"depth":        sdk.Schema{"type": "number", "description": "affected: max dependency traversal depth (default 5, max 10)"},
+			"depth":        sdk.Schema{"type": "number", "description": "impact/affected: max dependency traversal depth (impact default 2, max 5; affected default 5, max 10)"},
 			"filter":       sdk.Schema{"type": "string", "description": "affected: custom glob to identify test files"},
 			"minSize":      sdk.Schema{"type": "number", "description": "communities: minimum community size (default 3)"},
 			"targetFile":   sdk.Schema{"type": "string", "description": "store_fact/search_facts: target file path"},
