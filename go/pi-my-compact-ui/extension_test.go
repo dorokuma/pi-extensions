@@ -137,11 +137,11 @@ func TestToolRendererCompactRow(t *testing.T) {
 	}
 }
 
-// TestToolRendererCtxRunSummary covers the one-line summary for ctx_run args.
+// TestToolRendererCtxRunSummary covers the one-line summary for exec_cmd args.
 func TestToolRendererCtxRunSummary(t *testing.T) {
 	r, _ := modalRuntime(t)
 	args := map[string]any{"action": "execute", "command": "hc terminals list"}
-	lines := r.toolRenderLines("ctx_run", args, sdk.ToolRenderContext{
+	lines := r.toolRenderLines("exec_cmd", args, sdk.ToolRenderContext{
 		ToolCallID:   "ctx-1",
 		ArgsComplete: true,
 	}, nil, false, 100, false)
@@ -149,15 +149,15 @@ func TestToolRendererCtxRunSummary(t *testing.T) {
 		t.Fatalf("lines = %d, want 1", len(lines))
 	}
 	joined := joinLines(lines)
-	if !strings.Contains(joined, "ctx_run") {
+	if !strings.Contains(joined, "exec_cmd") {
 		t.Errorf("row = %q, want tool name", joined)
 	}
 	if !strings.Contains(joined, "hc terminals list") {
 		t.Errorf("row = %q, want command summary", joined)
 	}
-	if strings.Contains(joined, "ctx_run ...") || strings.HasSuffix(strings.TrimSpace(joined), "...") {
+	if strings.Contains(joined, "exec_cmd ...") || strings.HasSuffix(strings.TrimSpace(joined), "...") {
 		// Allow truncation ellipsis on the right, but not a bare "..." summary.
-		summary := toolSummary("ctx_run", args)
+		summary := toolSummary("exec_cmd", args)
 		if summary.content == "..." {
 			t.Errorf("toolSummary content = %q, want the command", summary.content)
 		}
@@ -169,8 +169,8 @@ func TestToolRendererCtxRunSummary(t *testing.T) {
 func TestToolRendererHidesGroupedNonDisplayTool(t *testing.T) {
 	r, _ := modalRuntime(t)
 	group := r.newToolGroup(0)
-	first := newTestTool("call-a", "ctx_run", map[string]any{"command": "echo a"}).succeeded("a-out")
-	second := newTestTool("call-b", "ctx_run", map[string]any{"command": "echo b"}).succeeded("b-out")
+	first := newTestTool("call-a", "exec_cmd", map[string]any{"command": "echo a"}).succeeded("a-out")
+	second := newTestTool("call-b", "exec_cmd", map[string]any{"command": "echo b"}).succeeded("b-out")
 	group.addTool(first)
 	group.addTool(second)
 	r.mu.Lock()
@@ -178,35 +178,35 @@ func TestToolRendererHidesGroupedNonDisplayTool(t *testing.T) {
 	r.lastActiveGroup = group
 	r.mu.Unlock()
 
-	hidden := r.toolRenderLines("ctx_run", first.args, sdk.ToolRenderContext{
+	hidden := r.toolRenderLines("exec_cmd", first.args, sdk.ToolRenderContext{
 		ToolCallID:   "call-a",
 		ArgsComplete: true,
 	}, strPtr("a-out"), false, 80, false)
 	if len(hidden) != 0 {
 		t.Fatalf("first grouped tool Call lines = %v, want empty (hidden)", hidden)
 	}
-	if got := r.toolRenderLines("ctx_run", first.args, sdk.ToolRenderContext{
+	if got := r.toolRenderLines("exec_cmd", first.args, sdk.ToolRenderContext{
 		ToolCallID:   "call-a",
 		ArgsComplete: true,
 	}, strPtr("a-out"), false, 80, true); len(got) != 0 {
 		t.Fatalf("first grouped tool Result lines = %v, want empty (hidden)", got)
 	}
 
-	shown := r.toolRenderLines("ctx_run", second.args, sdk.ToolRenderContext{
+	shown := r.toolRenderLines("exec_cmd", second.args, sdk.ToolRenderContext{
 		ToolCallID:   "call-b",
 		ArgsComplete: true,
 	}, strPtr("b-out"), false, 80, false)
 	if len(shown) == 0 {
 		t.Fatal("display tool Call rendered no lines")
 	}
-	if got := r.toolRenderLines("ctx_run", second.args, sdk.ToolRenderContext{
+	if got := r.toolRenderLines("exec_cmd", second.args, sdk.ToolRenderContext{
 		ToolCallID:   "call-b",
 		ArgsComplete: true,
 	}, strPtr("b-out"), false, 80, true); len(got) != 0 {
 		t.Fatalf("display tool Result lines = %v, want empty (Call owns the tree)", got)
 	}
 	joined := joinLines(shown)
-	if !strings.Contains(joined, "ctx_run") {
+	if !strings.Contains(joined, "exec_cmd") {
 		t.Errorf("group render = %q, want tool rows", joined)
 	}
 	if !strings.Contains(joined, "echo a") || !strings.Contains(joined, "echo b") {
@@ -223,9 +223,9 @@ func TestToolRendererHidesGroupedNonDisplayTool(t *testing.T) {
 func TestToolRendererGroupTreeAppearsOnce(t *testing.T) {
 	r, _ := modalRuntime(t)
 	group := r.newToolGroup(0)
-	first := newTestTool("call-a", "ctx_run", map[string]any{"command": "echo a"}).succeeded("a-out")
-	second := newTestTool("call-b", "ctx_run", map[string]any{"command": "echo b"}).succeeded("b-out")
-	third := newTestTool("call-c", "ctx_run", map[string]any{"command": "echo c"}).succeeded("c-out")
+	first := newTestTool("call-a", "exec_cmd", map[string]any{"command": "echo a"}).succeeded("a-out")
+	second := newTestTool("call-b", "exec_cmd", map[string]any{"command": "echo b"}).succeeded("b-out")
+	third := newTestTool("call-c", "exec_cmd", map[string]any{"command": "echo c"}).succeeded("c-out")
 	group.addTool(first)
 	group.addTool(second)
 	r.mu.Lock()
@@ -234,10 +234,10 @@ func TestToolRendererGroupTreeAppearsOnce(t *testing.T) {
 	r.mu.Unlock()
 
 	// While second is the display tool, first is hidden and second paints.
-	if got := r.toolRenderLines("ctx_run", first.args, sdk.ToolRenderContext{ToolCallID: "call-a", ArgsComplete: true}, nil, false, 80, false); len(got) != 0 {
+	if got := r.toolRenderLines("exec_cmd", first.args, sdk.ToolRenderContext{ToolCallID: "call-a", ArgsComplete: true}, nil, false, 80, false); len(got) != 0 {
 		t.Fatalf("old display Call after switch = %v, want empty", got)
 	}
-	mid := r.toolRenderLines("ctx_run", second.args, sdk.ToolRenderContext{ToolCallID: "call-b", ArgsComplete: true}, nil, false, 80, false)
+	mid := r.toolRenderLines("exec_cmd", second.args, sdk.ToolRenderContext{ToolCallID: "call-b", ArgsComplete: true}, nil, false, 80, false)
 	if len(mid) == 0 {
 		t.Fatal("second Call should paint the tree")
 	}
@@ -245,10 +245,10 @@ func TestToolRendererGroupTreeAppearsOnce(t *testing.T) {
 	group.addTool(third)
 
 	// After third takes display rights, second must clear (both phases).
-	if got := r.toolRenderLines("ctx_run", second.args, sdk.ToolRenderContext{ToolCallID: "call-b", ArgsComplete: true}, strPtr("b-out"), false, 80, false); len(got) != 0 {
+	if got := r.toolRenderLines("exec_cmd", second.args, sdk.ToolRenderContext{ToolCallID: "call-b", ArgsComplete: true}, strPtr("b-out"), false, 80, false); len(got) != 0 {
 		t.Fatalf("previous display Call after switch = %v, want empty", got)
 	}
-	if got := r.toolRenderLines("ctx_run", second.args, sdk.ToolRenderContext{ToolCallID: "call-b", ArgsComplete: true}, strPtr("b-out"), false, 80, true); len(got) != 0 {
+	if got := r.toolRenderLines("exec_cmd", second.args, sdk.ToolRenderContext{ToolCallID: "call-b", ArgsComplete: true}, strPtr("b-out"), false, 80, true); len(got) != 0 {
 		t.Fatalf("previous display Result after switch = %v, want empty", got)
 	}
 
@@ -263,8 +263,8 @@ func TestToolRendererGroupTreeAppearsOnce(t *testing.T) {
 		default:
 			tool = third
 		}
-		host = append(host, r.toolRenderLines("ctx_run", tool.args, sdk.ToolRenderContext{ToolCallID: id, ArgsComplete: true}, strPtr(id+"-out"), false, 80, false)...)
-		host = append(host, r.toolRenderLines("ctx_run", tool.args, sdk.ToolRenderContext{ToolCallID: id, ArgsComplete: true}, strPtr(id+"-out"), false, 80, true)...)
+		host = append(host, r.toolRenderLines("exec_cmd", tool.args, sdk.ToolRenderContext{ToolCallID: id, ArgsComplete: true}, strPtr(id+"-out"), false, 80, false)...)
+		host = append(host, r.toolRenderLines("exec_cmd", tool.args, sdk.ToolRenderContext{ToolCallID: id, ArgsComplete: true}, strPtr(id+"-out"), false, 80, true)...)
 	}
 	joined := joinLines(host)
 	if strings.Count(joined, "echo a") != 1 || strings.Count(joined, "echo b") != 1 || strings.Count(joined, "echo c") != 1 {
@@ -275,8 +275,8 @@ func TestToolRendererGroupTreeAppearsOnce(t *testing.T) {
 	for _, line := range host {
 		plain := tuiStrip(line)
 		if strings.Contains(plain, "tool") && (strings.Contains(plain, "calling") || strings.Contains(plain, "done") || strings.HasPrefix(strings.TrimSpace(plain), "✓") || strings.HasPrefix(strings.TrimSpace(plain), "·")) {
-			// group header lines mention state, not "ctx_run"
-			if !strings.Contains(plain, "ctx_run") {
+			// group header lines mention state, not "exec_cmd"
+			if !strings.Contains(plain, "exec_cmd") {
 				headers++
 			}
 		}
@@ -378,9 +378,9 @@ func TestMessageStartUser(t *testing.T) {
 	// A provisional call whose stream already carried a real id has a host card,
 	// so the new user turn converts it into an interrupted group entry instead of
 	// detaching it (the same policy handleAgentEnd applies).
-	streaming := newTestTool("call-a", "ctx_run", map[string]any{"command": "sleep 5"}).pending()
+	streaming := newTestTool("call-a", "exec_cmd", map[string]any{"command": "sleep 5"}).pending()
 	provisional := &preparingTool{
-		toolCallID: "call-a", toolName: "ctx_run", args: streaming.args,
+		toolCallID: "call-a", toolName: "exec_cmd", args: streaming.args,
 		owner: group, comp: streaming, hasIndex: true,
 	}
 	r.mu.Lock()
@@ -1128,7 +1128,7 @@ func TestToolCardInvalidateRunsOffLock(t *testing.T) {
 
 	open := r.newToolGroup(0)
 	other := r.newToolGroup(0)
-	running := newTestTool("call-a", "ctx_run", map[string]any{"command": "sleep 5"}).pending()
+	running := newTestTool("call-a", "exec_cmd", map[string]any{"command": "sleep 5"}).pending()
 	finished := newTestTool("call-b", "read", map[string]any{"path": "/b"}).pending()
 	r.mu.Lock()
 	r.addGroupLocked(open)
@@ -1836,10 +1836,10 @@ func TestDisplayToolSkipsTrailingNonToolEntry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, _ := modalRuntime(t)
 			group := r.newToolGroup(0)
-			comp := newTestTool("call-a", "ctx_run", map[string]any{"command": "echo a"})
+			comp := newTestTool("call-a", "exec_cmd", map[string]any{"command": "echo a"})
 			comp.isPartial = true
 			prep := &preparingTool{
-				toolCallID: "call-a", toolName: "ctx_run", args: comp.args,
+				toolCallID: "call-a", toolName: "exec_cmd", args: comp.args,
 				owner: group, comp: comp, hasIndex: true,
 			}
 			r.mu.Lock()
@@ -1856,7 +1856,7 @@ func TestDisplayToolSkipsTrailingNonToolEntry(t *testing.T) {
 			if displayID != "call-a" {
 				t.Errorf("displayCardIDLocked = %q, want the streaming call's card call-a", displayID)
 			}
-			lines := r.toolRenderLines("ctx_run", comp.args, sdk.ToolRenderContext{
+			lines := r.toolRenderLines("exec_cmd", comp.args, sdk.ToolRenderContext{
 				ToolCallID: "call-a",
 				IsPartial:  true,
 			}, nil, false, 80, false)
@@ -1888,7 +1888,7 @@ func TestAgentEndKeepsInterruptedStreamingTool(t *testing.T) {
 	})
 
 	firstBlock := map[string]any{"type": "toolCall", "id": "call-a", "name": "read", "arguments": map[string]any{"path": "/a"}}
-	secondBlock := map[string]any{"type": "toolCall", "id": "call-b", "name": "ctx_run", "arguments": map[string]any{"command": "sleep 5"}}
+	secondBlock := map[string]any{"type": "toolCall", "id": "call-b", "name": "exec_cmd", "arguments": map[string]any{"command": "sleep 5"}}
 	message := map[string]any{"role": "assistant", "content": []any{firstBlock, secondBlock}}
 	for _, index := range []float64{0, 1} {
 		r.handleMessageUpdate(map[string]any{
@@ -1963,7 +1963,7 @@ func TestAgentEndKeepsInterruptedStreamingTool(t *testing.T) {
 		t.Errorf("status = %q, want error for an interrupted call", got)
 	}
 
-	tree := r.toolRenderLines("ctx_run", secondComp.args, sdk.ToolRenderContext{
+	tree := r.toolRenderLines("exec_cmd", secondComp.args, sdk.ToolRenderContext{
 		ToolCallID: "call-b",
 		IsError:    true,
 	}, nil, false, 80, false)
@@ -1998,7 +1998,7 @@ func TestStateChangeInvalidatesDisplayCard(t *testing.T) {
 	r.setClock(func() int64 { return 1_000 })
 	group := r.newToolGroup(0)
 	older := newTestTool("call-a", "read", map[string]any{"path": "/a"}).pending()
-	display := newTestTool("call-b", "ctx_run", map[string]any{"command": "echo b"}).pending()
+	display := newTestTool("call-b", "exec_cmd", map[string]any{"command": "echo b"}).pending()
 	group.addTool(older)
 	group.addTool(display)
 	invalidates := map[string]int{}
@@ -2037,7 +2037,7 @@ func TestStateChangeInvalidatesDisplayCard(t *testing.T) {
 	if invalidates["call-b"] == 0 {
 		t.Error("agent_end left the display card with its previous frame")
 	}
-	tree := r.toolRenderLines("ctx_run", display.args, sdk.ToolRenderContext{ToolCallID: "call-b"}, nil, false, 80, false)
+	tree := r.toolRenderLines("exec_cmd", display.args, sdk.ToolRenderContext{ToolCallID: "call-b"}, nil, false, 80, false)
 	if len(tree) == 0 {
 		t.Fatal("the sealed group's display card rendered no lines")
 	}
@@ -2198,7 +2198,7 @@ func TestNestedToolExecutionEventsAreDropped(t *testing.T) {
 
 	// The outer codemode call streams and starts (parentToolCallId absent).
 	assistant := map[string]any{"role": "assistant", "content": []any{
-		map[string]any{"type": "toolCall", "id": "call-1", "name": "codemode", "arguments": map[string]any{"code": "tools.ctx_fs({action:'ls'})"}},
+		map[string]any{"type": "toolCall", "id": "call-1", "name": "codemode", "arguments": map[string]any{"code": "tools.fs_tool({action:'ls'})"}},
 	}}
 	r.handleMessageUpdate(map[string]any{
 		"message":               assistant,
@@ -2220,12 +2220,12 @@ func TestNestedToolExecutionEventsAreDropped(t *testing.T) {
 		t.Fatal("the outer codemode call mounted no component")
 	}
 
-	// The sandbox's nested ctx_fs call broadcasts tool_execution_start/end with
+	// The sandbox's nested fs_tool call broadcasts tool_execution_start/end with
 	// parentToolCallId set and id "call-1/1". Neither event may touch the tree.
 	rendersBefore := tui.renderCount()
 	r.handleToolExecutionStart(map[string]any{
 		"toolCallId":       "call-1/1",
-		"toolName":         "ctx_fs",
+		"toolName":         "fs_tool",
 		"args":             map[string]any{"action": "ls"},
 		"parentToolCallId": "call-1",
 	})

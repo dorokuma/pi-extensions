@@ -414,6 +414,7 @@ var (
 		"claude":            true,
 		"claude-code":       true,
 		"claude-pty":        true,
+		"codex":             true,
 		"dispatch-agent":    true,
 		"dispatch-agent-go": true,
 		"grok":              true,
@@ -1093,7 +1094,7 @@ func executableTokenOf(tokens []string, depth int) string {
 }
 
 // isForbiddenTokens reports whether tokens run a forbidden agent/tool runtime
-// (claude, dispatch-agent, grok, pi-coding-agent, bundle/cli.js).
+// (claude, codex, dispatch-agent, grok, pi-coding-agent, bundle/cli.js).
 func isForbiddenTokens(tokens []string) bool {
 	if len(tokens) == 0 {
 		return false
@@ -2057,7 +2058,7 @@ func resolveExtensionHostTopology(env IdentityEnv, chain []AncestorProcess, shel
 	hostIndex := -1
 	if subprocessForm {
 		// The host is the first pi/pig (main-agent) runtime below the pane
-		// shell; dispatch-agent/claude/grok are never a legitimate host.
+		// shell; dispatch-agent/claude/codex/grok are never a legitimate host.
 		for index := 0; index < shellIndex; index++ {
 			if isPiPigTokens(tokensOf(chain[index])) {
 				hostIndex = index
@@ -2085,7 +2086,7 @@ func resolveExtensionHostTopology(env IdentityEnv, chain []AncestorProcess, shel
 	}
 
 	// S4: no agent/tool runtime between hop 0 and the pane shell other than the
-	// resolved host (pi/pig/claude/dispatch-agent/grok/agy/antigravity,
+	// resolved host (pi/pig/claude/codex/dispatch-agent/grok/agy/antigravity,
 	// interpreter-penetrated).
 	for hop := 0; hop < shellIndex; hop++ {
 		if hop == hostIndex {

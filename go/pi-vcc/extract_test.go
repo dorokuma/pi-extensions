@@ -363,11 +363,11 @@ func TestExtractTrackedCommands(t *testing.T) {
 func TestExtractTrackedCommands_CtxRunPatchShapes(t *testing.T) {
 	blocks := []NormalizedBlock{
 		// argv array form.
-		{Kind: KindToolCall, Name: "ctx_run", Args: map[string]any{
+		{Kind: KindToolCall, Name: "exec_cmd", Args: map[string]any{
 			"argv": []any{"go", "test", "./..."},
 		}},
 		// batch commands array form.
-		{Kind: KindToolCall, Name: "ctx_run", Args: map[string]any{
+		{Kind: KindToolCall, Name: "exec_cmd", Args: map[string]any{
 			"commands": []any{"go vet ./...", map[string]any{"command": "go build ./..."}},
 		}},
 	}

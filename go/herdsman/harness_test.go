@@ -464,12 +464,12 @@ func (c *fakeContext) LastNotification() *notification {
 // ── extension fixture helpers (TS startExtension / withHerdrEnv) ───────────
 
 type herdsmanEnv struct {
-	paneID       string
-	workspaceID  string
-	socketPath   string
-	autoOn       string
-	dispatchRole string
-	hasEnv       bool
+	paneID      string
+	workspaceID string
+	socketPath  string
+	autoOn      string
+	ctxmodeRole string
+	hasEnv      bool
 }
 
 // envFunc builds the Env closure the extension reads, from an optional Herdr
@@ -484,8 +484,8 @@ func envFunc(identity *herdsmanEnv) func(key string) (string, bool) {
 		if identity.autoOn != "" {
 			values["HERDSMAN_AUTO_ON"] = identity.autoOn
 		}
-		if identity.dispatchRole != "" {
-			values["DISPATCH_ROLE"] = identity.dispatchRole
+		if identity.ctxmodeRole != "" {
+			values["CTXMODE_ROLE"] = identity.ctxmodeRole
 		}
 	}
 	return func(key string) (string, bool) {

@@ -234,6 +234,15 @@ func TestSubagentLaunchMarkerEnvMarkers(t *testing.T) {
 	if marker, hit := SubagentLaunchMarker(base, []string{"pig"}); hit {
 		t.Fatalf("clean env must not hit a marker, got %q", marker)
 	}
+	withDISPATCH_ROLE := func(k string) string {
+		if k == "DISPATCH_ROLE" {
+			return "scout"
+		}
+		return ""
+	}
+	if marker, hit := SubagentLaunchMarker(withDISPATCH_ROLE, []string{"pig"}); !hit || marker != "DISPATCH_ROLE=scout" {
+		t.Fatalf("DISPATCH_ROLE=scout must hit, got marker=%q hit=%v", marker, hit)
+	}
 	withPI_SUBAGENT := func(k string) string {
 		if k == "PI_SUBAGENT" {
 			return "1"
@@ -398,6 +407,100 @@ func TestResolveAgentIdentity_HcTerminal(t *testing.T) {
 		isSub, reason := ResolveAgentIdentityWithEnv(env)
 		if isSub || !strings.Contains(reason, "S1-S4 hold") {
 			t.Fatalf("pig host must resolve as main agent, got isSub=%v, reason=%s", isSub, reason)
+		}
+	})
+
+	t.Run("DispatchRoleSelfAndAncestor_ParentEmpty_Denied", func(t *testing.T) {
+		selfEnv := hcEnv(HcTerminalInfo{Address: "t12t", Parent: "", PID: 4242}, true)
+		baseGetenv := selfEnv.Getenv
+		selfEnv.Getenv = func(k string) string {
+			if k == "DISPATCH_ROLE" {
+				return "scout"
+			}
+			return baseGetenv(k)
+		}
+		if isSub, reason := ResolveAgentIdentityWithEnv(selfEnv); !isSub || !strings.Contains(reason, "launch marker: DISPATCH_ROLE=scout") {
+			t.Fatalf("self DISPATCH_ROLE=scout must deny even with Parent=='', got isSub=%v reason=%q", isSub, reason)
+		}
+
+		ancEnv := hcEnv(HcTerminalInfo{Address: "t12t", Parent: "", PID: 4242}, true)
+		ancEnv.ReadEnviron = func(pid int) map[string]string {
+			if pid == 200 {
+				return map[string]string{"DISPATCH_ROLE": "scout"}
+			}
+			return map[string]string{}
+		}
+		if isSub, reason := ResolveAgentIdentityWithEnv(ancEnv); !isSub || !strings.Contains(reason, "S4: ancestor pid=200") || !strings.Contains(reason, "DISPATCH_ROLE=scout") {
+			t.Fatalf("ancestor DISPATCH_ROLE=scout must deny at S4 even with Parent=='', got isSub=%v reason=%q", isSub, reason)
+		}
+	})
+
+	t.Run("S4_ActiveRuntimesBetweenPigAndShell_Denied", func(t *testing.T) {
+		for _, intermediate := range []string{
+			"/usr/local/bin/codex",
+			"/root/.local/bin/agy",
+			"/usr/local/bin/dispatch-agent",
+			"env -a mask-name /usr/local/bin/grok",
+			"node /opt/antigravity-cli/bin/agy",
+		} {
+			env := hcEnv(HcTerminalInfo{Address: "t12t", Parent: "", PID: 4242}, true)
+			env.ReadStat = func(pid int) (int, bool) {
+				switch pid {
+				case 100:
+					return 200, true
+				case 200:
+					return 300, true
+				case 300:
+					return 4242, true
+				case 4242:
+					return 1, true
+				}
+				return 0, false
+			}
+			env.ReadCmdline = func(pid int) string {
+				switch pid {
+				case 100:
+					return "/opt/ext/exclude-tools-guard"
+				case 200:
+					return "pig"
+				case 300:
+					return intermediate
+				case 4242:
+					return "/bin/bash"
+				}
+				return ""
+			}
+			if isSub, reason := ResolveAgentIdentityWithEnv(env); !isSub || !strings.Contains(reason, "S4: agent runtime ancestor pid=300") {
+				t.Fatalf("intermediate %q must be rejected at S4, got isSub=%v reason=%q", intermediate, isSub, reason)
+			}
+		}
+
+		// Fused mode guard: codex/grok/agy must NEVER be accepted as hostIndex.
+		fused := hcEnv(HcTerminalInfo{Address: "t12t", Parent: "", PID: 4242}, true)
+		fused.Getenv = func(k string) string {
+			if k == "HC_TERMINAL_ID" {
+				return "t12t"
+			}
+			return ""
+		}
+		fused.Environ = func() []string { return []string{"HC_TERMINAL_ID=t12t"} }
+		fused.ReadStat = func(pid int) (int, bool) {
+			if pid == 100 {
+				return 4242, true
+			}
+			if pid == 4242 {
+				return 1, true
+			}
+			return 0, false
+		}
+		fused.ReadCmdline = func(pid int) string {
+			if pid == 100 {
+				return "/usr/local/bin/codex"
+			}
+			return "/bin/bash"
+		}
+		if isSub, reason := ResolveAgentIdentityWithEnv(fused); !isSub || !strings.Contains(reason, "S3: fused form") {
+			t.Fatalf("fused codex must fail closed at S3, got isSub=%v reason=%q", isSub, reason)
 		}
 	})
 }

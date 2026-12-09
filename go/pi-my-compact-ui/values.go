@@ -227,7 +227,7 @@ func toolSummary(name string, args map[string]any) toolSummaryValue {
 		return toolSummaryValue{name: name, content: oneLine(content, -1)}
 	default:
 		// TS prefers path/query/name/description/url. PiG sessions often use
-		// ctx_run (command/argv/commands/action/code) instead of bash, so the
+		// exec_cmd (command/argv/commands/action/code) instead of bash, so the
 		// fallback also surfaces those fields for a one-line card summary.
 		for _, key := range []string{"path", "query", "name", "description", "url", "command", "code"} {
 			if value, ok := args[key]; ok && value != nil {
@@ -307,7 +307,7 @@ func shortStringArgValue(value any) string {
 	return text
 }
 
-// argvJoined joins a ctx_run-style argv list into one summary line.
+// argvJoined joins a exec_cmd-style argv list into one summary line.
 func argvJoined(value any) string {
 	switch items := value.(type) {
 	case []any:
@@ -333,7 +333,7 @@ func argvJoined(value any) string {
 	}
 }
 
-// firstCommandsSummary picks a readable preview from a ctx_run commands list.
+// firstCommandsSummary picks a readable preview from a exec_cmd commands list.
 func firstCommandsSummary(value any) string {
 	switch items := value.(type) {
 	case []any:

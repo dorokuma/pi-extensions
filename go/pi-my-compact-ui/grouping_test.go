@@ -1878,7 +1878,7 @@ func TestStreamingFirstFrameWithoutIDKeepsDisplay(t *testing.T) {
 	// for it, so the finished call's card stays the one that paints the tree.
 	content := []contentBlock{
 		{typ: "text", block: streamBlock{text: "next"}},
-		{typ: "toolCall", block: streamBlock{name: "ctx_run", typ: "toolCall", arguments: map[string]any{"command": "echo a"}}},
+		{typ: "toolCall", block: streamBlock{name: "exec_cmd", typ: "toolCall", arguments: map[string]any{"command": "echo a"}}},
 	}
 	r.noteStreamingToolCall(content, streamEvent{typ: "toolcall_start", contentIndex: intPtrValue(1)})
 	r.mu.Lock()

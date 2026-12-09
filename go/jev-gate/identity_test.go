@@ -201,16 +201,18 @@ func TestResolveAgentIdentityProofChain(t *testing.T) {
 		}
 	})
 	t.Run("S4_intermediate_runtime", func(t *testing.T) {
-		chain := []AncestorProcess{
-			{PID: 100, PPID: 200, Cmdline: "/opt/ext/jev-gate"},
-			{PID: 200, PPID: 250, Cmdline: "/usr/local/bin/pi"},
-			{PID: 250, PPID: 300, Cmdline: "/usr/local/bin/dispatch-agent run"},
-			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
-		}
-		environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t", "PIG_EXT_SOCKET": "/tmp/x"}, chain, 300)
-		isSubagent, reason := resolveAgentIdentityWithEnv(environment)
-		if !isSubagent || !strings.HasPrefix(reason, "S4: agent runtime ancestor pid=250") {
-			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
+		for _, cmd := range []string{"/usr/local/bin/dispatch-agent run", "/usr/local/bin/codex --quiet"} {
+			chain := []AncestorProcess{
+				{PID: 100, PPID: 200, Cmdline: "/opt/ext/jev-gate"},
+				{PID: 200, PPID: 250, Cmdline: "/usr/local/bin/pig"},
+				{PID: 250, PPID: 300, Cmdline: cmd},
+				{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
+			}
+			environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t", "PIG_EXT_SOCKET": "/tmp/x"}, chain, 300)
+			isSubagent, reason := resolveAgentIdentityWithEnv(environment)
+			if !isSubagent || !strings.HasPrefix(reason, "S4: agent runtime ancestor pid=250") {
+				t.Fatalf("cmd=%q: isSubagent=%v reason=%q", cmd, isSubagent, reason)
+			}
 		}
 	})
 	t.Run("S4_second_pi_below_host", func(t *testing.T) {
@@ -406,16 +408,18 @@ func TestResolveMCPAgentIdentity(t *testing.T) {
 		}
 	})
 	t.Run("forbidden_dispatch_agent_ancestor_rejected", func(t *testing.T) {
-		chain := []AncestorProcess{
-			{PID: 100, PPID: 150, Cmdline: "jev-mcp"},
-			{PID: 150, PPID: 200, Cmdline: "/usr/local/bin/dispatch-agent run"},
-			{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/agy"},
-			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
-		}
-		environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t"}, chain, 300)
-		isSubagent, reason := ResolveMCPAgentIdentityWithEnv(environment)
-		if !isSubagent || !strings.Contains(reason, "agent/tool runtime ancestor pid=150") {
-			t.Fatalf("isSubagent=%v reason=%q", isSubagent, reason)
+		for _, cmd := range []string{"/usr/local/bin/dispatch-agent run", "/usr/local/bin/codex"} {
+			chain := []AncestorProcess{
+				{PID: 100, PPID: 150, Cmdline: "jev-mcp"},
+				{PID: 150, PPID: 200, Cmdline: cmd},
+				{PID: 200, PPID: 300, Cmdline: "/usr/local/bin/agy"},
+				{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
+			}
+			environment := identityFixture(map[string]string{"HC_TERMINAL_ID": "t12t"}, chain, 300)
+			isSubagent, reason := ResolveMCPAgentIdentityWithEnv(environment)
+			if !isSubagent || !strings.Contains(reason, "agent/tool runtime ancestor pid=150") {
+				t.Fatalf("cmd=%q: isSubagent=%v reason=%q", cmd, isSubagent, reason)
+			}
 		}
 	})
 	t.Run("forbidden_claude_ancestor_rejected", func(t *testing.T) {
