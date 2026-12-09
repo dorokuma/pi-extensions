@@ -404,3 +404,111 @@ func TestEncodeDecodeQuestionParams(t *testing.T) {
 		t.Fatalf("absent preview became %v", got.Options[1].Preview)
 	}
 }
+
+// ── 2.16.0 transcript fixes & blocked status ──────────────────────────────
+
+func TestRecordedQuestionsReplayAndMalformedShapes(t *testing.T) {
+	theme := themeForTests()
+
+	// Double-encoded JSON string for questions (replayed session transcript).
+	doubleEncoded := map[string]any{
+		"questions": `[{"header":"Auth","question":"Which auth?","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]},{"header":"Scope","question":"Which scope?","options":[{"label":"X","description":"x"},{"label":"Y","description":"y"}]}]`,
+	}
+	callLines := renderAskCallAny(doubleEncoded, theme).Render(80)
+	if len(callLines) != 1 || !strings.Contains(callLines[0], "Auth · Scope") {
+		t.Fatalf("double-encoded callLines = %#v", callLines)
+	}
+
+	multiResult := ToolResultView{Details: &QuestionnaireResult{
+		Answers: []QuestionAnswer{
+			{QuestionIndex: 0, Question: "Which auth?", Kind: AnswerKindOption, Answer: strPtr("A")},
+			{QuestionIndex: 1, Question: "Which scope?", Kind: AnswerKindOption, Answer: strPtr("X")},
+		},
+	}}
+	resultLines := renderAskResultAny(multiResult, doubleEncoded, theme, true, false).Render(80)
+	text := renderStrings(resultLines)
+	if !strings.Contains(text, "Auth") || !strings.Contains(text, "Scope") || !strings.Contains(text, "Which scope?") {
+		t.Fatalf("double-encoded resultLines = %#v", resultLines)
+	}
+
+	// Non-array questions yields no questions and does not panic.
+	nonArray := map[string]any{"questions": "not-json"}
+	if got := recordedQuestions(nonArray); len(got) != 0 {
+		t.Fatalf("non-array recordedQuestions = %#v", got)
+	}
+	bareCall := renderAskCallAny(nonArray, theme).Render(80)
+	if renderStrings(bareCall) != "Ask" {
+		t.Fatalf("non-array call = %#v", bareCall)
+	}
+
+	// Non-object element keeps its index slot so later answers align.
+	mixed := map[string]any{
+		"questions": []any{
+			123,
+			map[string]any{"header": "Second", "question": "Second Q?"},
+		},
+	}
+	gotMixed := recordedQuestions(mixed)
+	if len(gotMixed) != 2 || gotMixed[0].Header != "" || gotMixed[1].Header != "Second" {
+		t.Fatalf("mixed recordedQuestions = %#v", gotMixed)
+	}
+	mixedResult := ToolResultView{Details: &QuestionnaireResult{
+		Answers: []QuestionAnswer{
+			{QuestionIndex: 1, Question: "Second Q?", Kind: AnswerKindOption, Answer: strPtr("Yes")},
+		},
+	}}
+	mixedLines := renderAskResultAny(mixedResult, mixed, theme, false, false).Render(80)
+	if !strings.Contains(mixedLines[1], "Second") || !strings.Contains(mixedLines[1], "Yes") {
+		t.Fatalf("mixed table alignment broken: %#v", mixedLines)
+	}
+}
+
+func TestWidthLinesClampsEveryReceiptBranch(t *testing.T) {
+	theme := themeForTests()
+
+	// Long error line clamped to width.
+	errResult := ToolResultView{
+		Content: []ToolContent{{Type: "text", Text: strings.Repeat("err ", 30)}},
+	}
+	errLines := RenderAskResultLines(errResult, nil, theme, false, true, 12)
+	for _, line := range errLines {
+		if visibleWidth(line) > 12 {
+			t.Fatalf("error line exceeded width 12: %q (w=%d)", line, visibleWidth(line))
+		}
+	}
+
+	// Narrow width clamps cancelled line too.
+	cancelResult := ToolResultView{Details: map[string]any{"answers": []any{}, "cancelled": true}}
+	cancelLines := RenderAskResult(cancelResult, nil, theme, false, false).Render(5)
+	for _, line := range cancelLines {
+		if visibleWidth(line) > 5 {
+			t.Fatalf("cancelled line exceeded width 5: %q (w=%d)", line, visibleWidth(line))
+		}
+	}
+
+	// Narrow width clamps single answer even with long prefix/word.
+	params := singleParams()
+	longResult := ToolResultView{Details: &QuestionnaireResult{
+		Answers: []QuestionAnswer{{
+			QuestionIndex: 0,
+			Kind:          AnswerKindCustom,
+			Answer:        strPtr(strings.Repeat("x", 40)),
+		}},
+	}}
+	for _, line := range RenderAskResult(longResult, &params, theme, false, false).Render(10) {
+		if visibleWidth(line) > 10 {
+			t.Fatalf("result line exceeded width 10: %q (w=%d)", line, visibleWidth(line))
+		}
+	}
+}
+
+func TestBlockedMessageLocale(t *testing.T) {
+	withLocale(t, "")
+	if got := blockedMessage(); got != "Waiting for your answer" {
+		t.Fatalf("en blockedMessage = %q", got)
+	}
+	withLocale(t, "zh")
+	if got := blockedMessage(); got != "等待你的回答" {
+		t.Fatalf("zh blockedMessage = %q", got)
+	}
+}
