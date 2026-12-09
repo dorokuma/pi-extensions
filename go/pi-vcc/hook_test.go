@@ -261,18 +261,6 @@ func TestHook_SessionCompactSendsPendingFollowUp(t *testing.T) {
 	}
 }
 
-// TestHook_PiVersionHonoursEnv pins the auto-continue gate's version source.
-func TestHook_PiVersionHonoursEnv(t *testing.T) {
-	t.Setenv("PI_VCC_PI_VERSION", " 0.84.4 ")
-	if got := PiVersion(); got != "0.84.4" {
-		t.Fatalf("PiVersion = %q, want the trimmed env value", got)
-	}
-	t.Setenv("PI_VCC_PI_VERSION", "   ")
-	if got := PiVersion(); got != "1.0.0" {
-		t.Fatalf("PiVersion = %q, want the PiG default for a blank value", got)
-	}
-}
-
 // TestHook_ProviderSkippedIsCaseInsensitive pins the comparison the TS code
 // makes: both sides are lower-cased.
 func TestHook_ProviderSkippedIsCaseInsensitive(t *testing.T) {

@@ -431,3 +431,26 @@ func replayToolCalls(t *testing.T, sessionFile string) []NormalizedBlock {
 	}
 	return blocks
 }
+
+func TestExtractTrackedCommands_NestedAndCtxRunNoDoubleCount(t *testing.T) {
+	blocks := []NormalizedBlock{
+		{
+			Kind: KindToolCall,
+			Name: "codemode",
+			Args: map[string]any{"code": "await tools.bash({command: 'git status'})"},
+			Nested: []NestedCall{
+				{Name: "bash", Args: map[string]any{"command": "git status"}},
+			},
+		},
+		{
+			Kind: KindToolCall,
+			Name: "ctx_run",
+			Args: map[string]any{"command": "git diff --stat"},
+		},
+	}
+	act := ExtractTrackedCommands(blocks, []string{"git"})
+	got := entriesFor(act, "git")
+	if len(got) != 2 || got[0] != "git status" || got[1] != "git diff --stat" {
+		t.Fatalf("git entries = %#v, want [status, diff --stat]", got)
+	}
+}

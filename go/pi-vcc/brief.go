@@ -201,7 +201,16 @@ const (
 	bashCap         = 240
 	heredocBodyCap  = 80
 	heredocEllipsis = "\u2026"
+	goalCap         = 120
+	nestedCap       = 2 * bashCap
 )
+
+func clipPreview(text string, cap int) string {
+	if jsLen(text) <= cap {
+		return text
+	}
+	return jsSlice(text, 0, cap-1) + heredocEllipsis
+}
 
 // pipeTailRe is brief.ts PIPE_TAIL_RE.
 var pipeTailRe = mustCompile(jsSpace + `*\|\s*(?:head|tail|sort|wc|column|tr|cut|awk|uniq|python3|node|bun)(?:` +
@@ -259,6 +268,40 @@ func HeredocCloseIndex(lines []string, i int) int {
 		}
 	}
 	return -1
+}
+
+// shellOnLineRe is brief.ts SHELL_ON_LINE_RE: a shell named on the opener line
+// runs the heredoc body as commands rather than data.
+var shellOnLineRe = mustCompile(`(?:^|[` + jsSpaceChars + `;&|(/])(?:bash|sh|zsh|dash|ksh|ssh)(?:[` + jsSpaceChars + `]|$)`)
+
+// inHeredocData is brief.ts inHeredocData(): returns true when byte offset pos
+// lies inside a non-shell heredoc body (#71).
+func inHeredocData(cmd string) func(pos int) bool {
+	lines := strings.Split(cmd, "\n")
+	offsets := make([]int, len(lines))
+	at := 0
+	for i, line := range lines {
+		offsets[i] = at
+		at += len(line) + 1
+	}
+	type span struct{ from, to int }
+	var ranges []span
+	for i := 0; i < len(lines); i++ {
+		closeIdx := HeredocCloseIndex(lines, i)
+		if closeIdx < 0 || shellOnLineRe.MatchString(lines[i]) {
+			continue
+		}
+		ranges = append(ranges, span{from: offsets[i+1], to: offsets[closeIdx]})
+		i = closeIdx
+	}
+	return func(pos int) bool {
+		for _, r := range ranges {
+			if pos >= r.from && pos < r.to {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // cdPrefixRe is brief.ts's `^cd\s+\S+\s*&&\s*`.
@@ -360,19 +403,45 @@ var toolSummaryFields = map[string]string{
 	"Glob": "pattern", "Grep": "pattern",
 }
 
-// toolOneLiner is brief.ts toolOneLiner().
-func toolOneLiner(name string, args map[string]any) string {
-	if field, ok := toolSummaryFields[name]; ok {
-		if value, isString := args[field].(string); isString {
-			return "* " + name + " \"" + value + "\""
+var goalRe = mustCompile(`^//` + jsSpace + `*@goal:` + jsSpace + `*(` + jsNotSpace + jsDot + `*)$`)
+
+func scriptPreview(code string) string {
+	for _, raw := range strings.Split(code, "\n") {
+		line := jsTrimSpace(raw)
+		if line != "" && !bodyNoiseRe.MatchString(line) {
+			return clipPreview(line, heredocBodyCap)
 		}
 	}
-	// brief.ts: `const [path, ...more] = extractPaths(args); if (path) return
-	// `* name "path"` with ` +${more.length}` when more files follow — a
-	// multi-path edit shows how many further files it named.
+	return ""
+}
+
+func scriptGoal(code string) string {
+	for _, raw := range strings.Split(code, "\n") {
+		line := jsTrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "//") {
+			break
+		}
+		if m := goalRe.FindStringSubmatch(line); m != nil {
+			if goal := jsTrimSpace(m[1]); goal != "" {
+				return clipPreview(goal, goalCap)
+			}
+		}
+	}
+	return ""
+}
+
+func toolLabel(name string, args map[string]any, scriptHead bool) string {
+	if field, ok := toolSummaryFields[name]; ok {
+		if value, isString := args[field].(string); isString {
+			return name + " \"" + value + "\""
+		}
+	}
 	paths := ExtractPaths(args)
 	if len(paths) > 0 {
-		return "* " + name + " \"" + paths[0] + "\"" + morePathsSuffix(paths[1:])
+		return name + " \"" + paths[0] + "\"" + morePathsSuffix(paths[1:])
 	}
 	if name == "bash" || name == "Bash" {
 		raw := ""
@@ -381,12 +450,74 @@ func toolOneLiner(name string, args map[string]any) string {
 		} else if description, ok := args["description"].(string); ok {
 			raw = description
 		}
-		return "* " + name + " \"" + CompressBash(raw) + "\""
+		return name + " \"" + CompressBash(raw) + "\""
 	}
 	if query, ok := args["query"].(string); ok {
-		return "* " + name + " \"" + Clip(query, 60) + "\""
+		return name + " \"" + Clip(query, 60) + "\""
 	}
-	return "* " + name
+	if scriptHead {
+		if code, ok := args["code"].(string); ok {
+			if head := scriptPreview(code); head != "" {
+				return name + " \"" + head + "\""
+			}
+		}
+	}
+	return name
+}
+
+func nestedLabels(nested []NestedCall) string {
+	type group struct {
+		label string
+		count int
+	}
+	groups := make([]group, 0, len(nested))
+	for _, n := range nested {
+		label := toolLabel(n.Name, n.Args, true)
+		if len(groups) > 0 && groups[len(groups)-1].label == label {
+			groups[len(groups)-1].count++
+		} else {
+			groups = append(groups, group{label: label, count: 1})
+		}
+	}
+	shown := make([]string, 0, len(groups)+1)
+	used := 0
+	hidden := 0
+	for i, g := range groups {
+		text := g.label
+		if g.count > 1 {
+			text = g.label + " x" + jsNumberString(float64(g.count))
+		}
+		if hidden == 0 && (i == 0 || used+jsLen(text) <= nestedCap) {
+			shown = append(shown, text)
+			used += jsLen(text) + 2
+		} else {
+			hidden += g.count
+		}
+	}
+	if hidden > 0 {
+		shown = append(shown, "+"+jsNumberString(float64(hidden))+" more")
+	}
+	return strings.Join(shown, ", ")
+}
+
+// toolOneLiner is brief.ts toolOneLiner() (#74).
+func toolOneLiner(block NormalizedBlock) string {
+	calls := ""
+	if len(block.Nested) > 0 {
+		calls = nestedLabels(block.Nested)
+	}
+	goal := ""
+	if code, ok := block.Args["code"].(string); ok {
+		goal = scriptGoal(code)
+	}
+	line := "* " + toolLabel(block.Name, block.Args, calls == "" && goal == "")
+	if calls != "" {
+		line += ": " + calls
+	}
+	if goal != "" {
+		line += " | goal: " + goal
+	}
+	return line
 }
 
 // BriefLine is brief.ts BriefLine.
@@ -461,7 +592,7 @@ func BuildBriefSections(blocks []NormalizedBlock) []BriefLine {
 			if jsTrimSpace(b.Name) == "" {
 				break
 			}
-			summary := toolOneLiner(b.Name, b.Args) + sourceRef(b)
+			summary := toolOneLiner(b) + sourceRef(b)
 			push("[assistant]", summary)
 		case KindToolResult:
 			// Tool result bodies are intentionally omitted from compact briefs.

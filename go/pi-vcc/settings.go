@@ -20,9 +20,6 @@ type PiVccSettings struct {
 	SummarizeBranches bool
 	// SmartKeepTail boosts the default keep:1 tail when it is small.
 	SmartKeepTail bool
-	// ContinueAfterThresholdCompact permits pi-vcc's own continue after an
-	// automatic compaction on pi versions that still need it.
-	ContinueAfterThresholdCompact bool
 	// Debug writes a debug snapshot to /tmp/pi-vcc-debug.json.
 	Debug bool
 	// SkipForProviders defers compaction to these providers (case-insensitive).
@@ -37,14 +34,13 @@ type PiVccSettings struct {
 // object so the scaffolded file reads the same.
 func DefaultSettings() PiVccSettings {
 	return PiVccSettings{
-		OverrideDefaultCompaction:     true,
-		SummarizeBranches:             true,
-		SmartKeepTail:                 true,
-		ContinueAfterThresholdCompact: true,
-		Debug:                         false,
-		SkipForProviders:              []string{},
-		SkipCustomTypes:               []string{},
-		TrackCommands:                 []string{},
+		OverrideDefaultCompaction: true,
+		SummarizeBranches:         true,
+		SmartKeepTail:             true,
+		Debug:                     false,
+		SkipForProviders:          []string{},
+		SkipCustomTypes:           []string{},
+		TrackCommands:             []string{},
 	}
 }
 
@@ -54,7 +50,6 @@ const defaultSettingsJSON = `{
   "overrideDefaultCompaction": true,
   "summarizeBranches": true,
   "smartKeepTail": true,
-  "continueAfterThresholdCompact": true,
   "debug": false,
   "skipForProviders": [],
   "skipCustomTypes": [],
@@ -68,7 +63,6 @@ var settingsKeyOrder = []string{
 	"overrideDefaultCompaction",
 	"summarizeBranches",
 	"smartKeepTail",
-	"continueAfterThresholdCompact",
 	"debug",
 	"skipForProviders",
 	"skipCustomTypes",
@@ -173,9 +167,6 @@ func mergeSettings(base PiVccSettings, parsed map[string]any) PiVccSettings {
 	if value, present := parsed["smartKeepTail"]; present {
 		base.SmartKeepTail = jsonTruthy(value)
 	}
-	if value, present := parsed["continueAfterThresholdCompact"]; present {
-		base.ContinueAfterThresholdCompact = jsonTruthy(value)
-	}
 	if value, present := parsed["debug"]; present {
 		base.Debug = jsonTruthy(value)
 	}
@@ -258,7 +249,7 @@ func ScaffoldSettingsAt(path string) {
 // defaultSettingsValue is DEFAULT_SETTINGS[key] as a JSON value.
 func defaultSettingsValue(key string) any {
 	switch key {
-	case "overrideDefaultCompaction", "summarizeBranches", "smartKeepTail", "continueAfterThresholdCompact":
+	case "overrideDefaultCompaction", "summarizeBranches", "smartKeepTail":
 		return true
 	case "debug":
 		return false

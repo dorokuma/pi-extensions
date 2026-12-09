@@ -157,22 +157,17 @@ func scoreBlock(block NormalizedBlock, index, total int, modifiedFiles, readFile
 	}
 
 	if block.Kind == KindToolCall {
-		command, hasCommand := bashCommandFromBlock(block)
-		switch {
-		case editToolRe.MatchString(block.Name):
-			addScore(&ranked, 34, "edit-tool")
-		case hasCommand && testCommandRe.MatchString(command):
-			addScore(&ranked, 26, "test-command")
-		case readToolRe.MatchString(block.Name):
-			addScore(&ranked, 6, "read-tool")
-		default:
-			addScore(&ranked, 12, "tool-call")
+		best := toolCallPoints(block.Name, block.Args, modifiedFiles, readFiles)
+		bestSum := sumScoredPoints(best)
+		for _, n := range block.Nested {
+			pts := toolCallPoints(n.Name, n.Args, modifiedFiles, readFiles)
+			if sumScoredPoints(pts) > bestSum {
+				best = pts
+				bestSum = sumScoredPoints(pts)
+			}
 		}
-		if hasCommand && workflowCommandRe.MatchString(command) {
-			addScore(&ranked, 14, "workflow-command")
-		}
-		if hasCommand && isTrivialOnlyBash(command) {
-			addScore(&ranked, -trivialBashPenalty, "trivial-bash")
+		for _, pt := range best {
+			addScore(&ranked, pt.points, pt.reason)
 		}
 	}
 
@@ -193,7 +188,8 @@ func scoreBlock(block NormalizedBlock, index, total int, modifiedFiles, readFile
 		}
 	}
 
-	if path, ok := pathFromBlock(block); ok {
+	// A tool call's file is counted inside toolCallPoints above (#74).
+	if path, ok := pathFromBlock(block); ok && block.Kind != KindToolCall {
 		if modifiedFiles[path] {
 			addScore(&ranked, 18, "hook-modified-file")
 		}
@@ -450,4 +446,47 @@ func mathMax(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+type scoredPoint struct {
+	points int
+	reason string
+}
+
+func sumScoredPoints(pts []scoredPoint) int {
+	sum := 0
+	for _, p := range pts {
+		sum += p.points
+	}
+	return sum
+}
+
+func toolCallPoints(name string, args map[string]any, modifiedFiles, readFiles map[string]bool) []scoredPoint {
+	pts := make([]scoredPoint, 0, 4)
+	command, hasCommand := bashCommandFromBlock(NormalizedBlock{Kind: KindToolCall, Name: name, Args: args})
+	switch {
+	case editToolRe.MatchString(name):
+		pts = append(pts, scoredPoint{34, "edit-tool"})
+	case hasCommand && testCommandRe.MatchString(command):
+		pts = append(pts, scoredPoint{26, "test-command"})
+	case readToolRe.MatchString(name):
+		pts = append(pts, scoredPoint{6, "read-tool"})
+	default:
+		pts = append(pts, scoredPoint{12, "tool-call"})
+	}
+	if hasCommand && workflowCommandRe.MatchString(command) {
+		pts = append(pts, scoredPoint{14, "workflow-command"})
+	}
+	if hasCommand && isTrivialOnlyBash(command) {
+		pts = append(pts, scoredPoint{-trivialBashPenalty, "trivial-bash"})
+	}
+	if path, ok := extractPath(args); ok && path != "" {
+		if modifiedFiles[path] {
+			pts = append(pts, scoredPoint{18, "hook-modified-file"})
+		}
+		if readFiles[path] {
+			pts = append(pts, scoredPoint{6, "hook-read-file"})
+		}
+	}
+	return pts
 }

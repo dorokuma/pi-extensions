@@ -1,7 +1,6 @@
 package pivcc
 
 import (
-	"os"
 	"strings"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -50,11 +49,6 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 		return map[string]any{"messages": messages}, nil
 	})
 
-	ext.OnEvent(sdk.EventBeforeAgentStart, func(_ sdk.Context, _ map[string]any) (any, error) {
-		state.clearPendingAutoContinue()
-		return nil, nil
-	})
-
 	ext.OnEvent(sdk.EventSessionBeforeCompact, func(ctx sdk.Context, data map[string]any) (any, error) {
 		return handleSessionBeforeCompact(ext, state, ctx, data), nil
 	})
@@ -62,7 +56,7 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 	// Fire the success toast for the /compact path only (delayed to let the UI
 	// settle). /pi-vcc handles its own toast through onComplete.
 	ext.OnEvent(sdk.EventSessionCompact, func(ctx sdk.Context, data map[string]any) (any, error) {
-		reason, willRetry := ReadCompactionEventContext(data)
+		_, willRetry := ReadCompactionEventContext(data)
 		fromExtension, _ := data["fromExtension"].(bool)
 		if !fromExtension {
 			return nil, nil
@@ -84,14 +78,9 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 		if !ok {
 			return nil, nil
 		}
-		settings := LoadSettingsDefault()
-		shouldContinue := (reason == ReasonThreshold || reason == ReasonOverflow) &&
-			ShouldScheduleAutoContinue(settings.ContinueAfterThresholdCompact, PiVersion())
 		notifyLater(ctx, FormatCompactionStats(stats), "info")
 		if hasFollowUp && followUp != "" {
 			_ = ctx.SendUserMessage(followUp, "")
-		} else if shouldContinue {
-			state.scheduleAutoContinue(ext, ctx)
 		}
 		return nil, nil
 	})
@@ -290,19 +279,6 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 			"firstKeptEntryId": firstKeptEntryID,
 		},
 	}
-}
-
-// PiVersion is the running PiG version used for the auto-continue gate. PiG
-// reports its own version, which is far past Pi's 0.84.4 self-resume version,
-// so the fallback continue stays off unless a host explicitly asks for it.
-//
-// A host that wants the TS default can set PI_VCC_PI_VERSION; an unreadable
-// value fails safe to "no continue", as the TS code does.
-func PiVersion() string {
-	if value := strings.TrimSpace(os.Getenv("PI_VCC_PI_VERSION")); value != "" {
-		return value
-	}
-	return "1.0.0"
 }
 
 // modelProviderOf is `ctx.model.provider` with a nil-safety guard.

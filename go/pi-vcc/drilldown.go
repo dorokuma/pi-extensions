@@ -78,11 +78,11 @@ type contentBearingCall struct {
 }
 
 // findContentBearingCalls is drill-down.ts findContentBearingCalls().
-func findContentBearingCalls(content any) []contentBearingCall {
+func findContentBearingCalls(msg map[string]any) []contentBearingCall {
 	results := make([]contentBearingCall, 0, 2)
-	for _, part := range toolCallParts(content) {
-		args, _ := part["arguments"].(map[string]any)
-		if args == nil {
+	for _, part := range ToolCallsOf(msg) {
+		args := part.Args
+		if len(args) == 0 {
 			continue
 		}
 		if !IsContentBearing(args) {
@@ -92,8 +92,7 @@ func findContentBearingCalls(content any) []contentBearingCall {
 		if !ok {
 			continue
 		}
-		name, _ := part["name"].(string)
-		call := contentBearingCall{Name: name, Path: path}
+		call := contentBearingCall{Name: part.Name, Path: path}
 		if text, ok := args["content"].(string); ok {
 			call.Content = text
 			call.HasContent = true
@@ -222,7 +221,7 @@ func ExpandEntryFile(sessionFile string, entryIndex int, pathPattern string, ful
 		return "Entry #" + jsNumberString(float64(entryIndex)) + " not found in session history."
 	}
 	msg := loaded.RawMessages[pos]
-	calls := findContentBearingCalls(msg["content"])
+	calls := findContentBearingCalls(msg)
 	indexText := jsNumberString(float64(entryIndex))
 
 	// Special case: the "file" keyword selects the entry's file operations.

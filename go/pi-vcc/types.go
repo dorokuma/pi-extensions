@@ -19,6 +19,15 @@ const (
 	KindBash BlockKind = "bash"
 )
 
+// NestedCall is types.ts NestedCall: a tool call another tool made while it
+// ran (a codemode script's tools.* call), from Pi's nestedCalls record (#74).
+type NestedCall struct {
+	Name   string
+	Args   map[string]any
+	Status string
+	Error  string
+}
+
 // NormalizedBlock is one unit of the normalized transcript. Only the fields a
 // variant uses are set; the rest keep their zero value (TS's absent
 // properties).
@@ -35,6 +44,8 @@ type NormalizedBlock struct {
 	Name string
 	// Args is a tool call's argument object.
 	Args map[string]any
+	// Nested holds calls a tool made while it ran, read from its toolResult (#74).
+	Nested []NestedCall
 	// Command and Output are a bash block's command and captured output.
 	Command string
 	Output  string

@@ -286,7 +286,7 @@ func ExtractTrackedCommands(blocks []NormalizedBlock, trackCommands []string) Tr
 		}
 	}
 
-	for _, block := range blocks {
+	for _, block := range WithNestedCalls(blocks) {
 		if block.Kind != KindToolCall {
 			continue
 		}

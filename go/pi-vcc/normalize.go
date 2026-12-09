@@ -7,10 +7,62 @@ import "fmt"
 // A message is the flat role-discriminated JSON object the wire carries, so the
 // port reads it as a map exactly as the TS original reads its `message` object.
 
-// normalizeOne is normalize.ts normalizeOne(). msgIndex/hasIndex are the entry's
-// session-global index; hasIndex false is TS's `undefined`, which renders as no
-// ref.
-func normalizeOne(msg map[string]any, msgIndex int, hasIndex bool) []NormalizedBlock {
+type callPartKey struct {
+	msgIdx  int
+	partIdx int
+}
+
+// nestedByCallPart pairs each assistant toolCall part with nestedCalls from
+// its matching toolResult before the next assistant message (#74).
+func nestedByCallPart(messages []map[string]any) map[callPartKey][]NestedCall {
+	byPart := make(map[callPartKey][]NestedCall)
+	for i := 0; i < len(messages); i++ {
+		msg := messages[i]
+		if messageRole(msg) != "assistant" {
+			continue
+		}
+		parts, isArray := msg["content"].([]any)
+		if !isArray {
+			continue
+		}
+		open := make(map[string]callPartKey)
+		for partIdx, rawPart := range parts {
+			part, isObject := rawPart.(map[string]any)
+			if !isObject {
+				continue
+			}
+			if kind, _ := part["type"].(string); kind == "toolCall" {
+				if id, ok := part["id"].(string); ok {
+					open[id] = callPartKey{msgIdx: i, partIdx: partIdx}
+				}
+			}
+		}
+		for j := i + 1; j < len(messages) && len(open) > 0; j++ {
+			res := messages[j]
+			role := messageRole(res)
+			if role == "assistant" {
+				break
+			}
+			if role != "toolResult" {
+				continue
+			}
+			callID, _ := res["toolCallId"].(string)
+			key, ok := open[callID]
+			if !ok {
+				continue
+			}
+			if nested := NestedCallsOf(res); len(nested) > 0 {
+				byPart[key] = nested
+			}
+			delete(open, callID)
+		}
+	}
+	return byPart
+}
+
+// normalizeOne is normalize.ts normalizeOne(). msgPos is the index in messages;
+// msgIndex/hasIndex are the entry's session-global index.
+func normalizeOne(msg map[string]any, msgPos int, msgIndex int, hasIndex bool, nestedByPart map[callPartKey][]NestedCall) []NormalizedBlock {
 	role, _ := msg["role"].(string)
 
 	switch role {
@@ -89,7 +141,7 @@ func normalizeOne(msg map[string]any, msgIndex int, hasIndex bool) []NormalizedB
 			return nil
 		}
 		blocks := make([]NormalizedBlock, 0, len(parts))
-		for _, rawPart := range parts {
+		for partIdx, rawPart := range parts {
 			part, isObject := rawPart.(map[string]any)
 			if !isObject {
 				continue
@@ -106,12 +158,14 @@ func normalizeOne(msg map[string]any, msgIndex int, hasIndex bool) []NormalizedB
 			case "toolCall":
 				name, _ := part["name"].(string)
 				args, _ := part["arguments"].(map[string]any)
+				nested := nestedByPart[callPartKey{msgIdx: msgPos, partIdx: partIdx}]
 				blocks = append(blocks, NormalizedBlock{
 					Kind:        KindToolCall,
 					Name:        name,
 					Args:        args,
 					SourceIndex: msgIndex,
 					HasSource:   hasIndex,
+					Nested:      nested,
 				})
 			}
 		}
@@ -121,12 +175,8 @@ func normalizeOne(msg map[string]any, msgIndex int, hasIndex bool) []NormalizedB
 }
 
 // Normalize is normalize.ts normalize(): every message expanded into blocks.
-//
-// sourceIndices, when non-nil, supplies the session-global `#N` index per input
-// position; a negative entry stands for TS's `undefined` (no ref). When it is
-// nil the legacy positional behaviour applies (the input position is the
-// index), which callers without an index space rely on.
 func Normalize(messages []map[string]any, sourceIndices []int) []NormalizedBlock {
+	nestedByPart := nestedByCallPart(messages)
 	out := make([]NormalizedBlock, 0, len(messages))
 	for i, msg := range messages {
 		index := i
@@ -139,7 +189,7 @@ func Normalize(messages []map[string]any, sourceIndices []int) []NormalizedBlock
 				hasIndex = false
 			}
 		}
-		out = append(out, normalizeOne(msg, index, hasIndex)...)
+		out = append(out, normalizeOne(msg, i, index, hasIndex, nestedByPart)...)
 	}
 	return out
 }

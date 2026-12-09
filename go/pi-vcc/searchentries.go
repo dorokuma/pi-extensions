@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -164,6 +165,96 @@ var searchStopwords = map[string]bool{
 	"so": true, "than": true, "too": true, "very": true, "just": true, "about": true, "it": true,
 	"its": true, "that": true,
 	"this": true, "what": true, "which": true, "who": true, "whom": true, "these": true, "those": true,
+}
+
+// ── Query terms for text written without spaces (#75) ─────────────────────
+
+func isPairedScriptRune(r rune) bool {
+	return r == '\u30FC' ||
+		unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+func isWordScriptRune(r rune) bool {
+	return unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+}
+
+func charPairs(run string) []string {
+	runes := []rune(run)
+	if len(runes) <= 2 {
+		return []string{run}
+	}
+	out := make([]string, 0, len(runes)-1)
+	for i := 0; i < len(runes)-1; i++ {
+		out = append(out, string(runes[i:i+2]))
+	}
+	return out
+}
+
+// tokenPieces splits a space-free token: CJK runs into overlapping character
+// pairs; Thai/Lao/Khmer/Myanmar runs kept whole (intentional divergence from
+// JS Intl.Segmenter: pure Go has no dictionary word segmenter without cgo);
+// interleaved Latin/ASCII runs kept as-is.
+func tokenPieces(token string) []string {
+	var pieces []string
+	runes := []rune(token)
+	for i := 0; i < len(runes); {
+		switch {
+		case isPairedScriptRune(runes[i]):
+			j := i + 1
+			for j < len(runes) && isPairedScriptRune(runes[j]) {
+				j++
+			}
+			pieces = append(pieces, charPairs(string(runes[i:j]))...)
+			i = j
+		case isWordScriptRune(runes[i]):
+			j := i + 1
+			for j < len(runes) && isWordScriptRune(runes[j]) {
+				j++
+			}
+			pieces = append(pieces, string(runes[i:j]))
+			i = j
+		default:
+			j := i + 1
+			for j < len(runes) && !isPairedScriptRune(runes[j]) && !isWordScriptRune(runes[j]) {
+				j++
+			}
+			pieces = append(pieces, string(runes[i:j]))
+			i = j
+		}
+	}
+	return pieces
+}
+
+func hasNoSpaceScript(token string) bool {
+	for _, r := range token {
+		if isPairedScriptRune(r) || isWordScriptRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// queryTerms expands tokens containing CJK/Thai-like scripts into sub-terms
+// while keeping the whole token first (#75).
+func queryTerms(query string) []string {
+	tokens := jsSplitWhitespace(query)
+	terms := make([]string, 0, len(tokens))
+	seen := make(map[string]bool, len(tokens)*2)
+	for _, tok := range tokens {
+		terms = append(terms, tok)
+		seen[tok] = true
+		if !hasNoSpaceScript(tok) {
+			continue
+		}
+		for _, piece := range tokenPieces(tok) {
+			if seen[piece] {
+				continue
+			}
+			seen[piece] = true
+			terms = append(terms, piece)
+		}
+	}
+	return terms
 }
 
 // filterStopwords is search-entries.ts filterStopwords().
@@ -450,15 +541,9 @@ type FileIndicator struct {
 // non-drillable indicator per path.
 func GetFileIndicators(msg map[string]any) []FileIndicator {
 	out := make([]FileIndicator, 0, 2)
-	parts := toolCallParts(msg["content"])
-	for _, part := range parts {
-		args, _ := part["arguments"].(map[string]any)
-		if args == nil {
-			args = map[string]any{}
-		}
+	for _, part := range ToolCallsOf(msg) {
+		args := part.Args
 		drillable := IsContentBearing(args)
-		// search-entries.ts: a multi-path edit is content-bearing=false yet still
-		// reports the files its script edits, which args.paths lists.
 		_, hasCode := args["code"].(string)
 		_, hasPaths := args["paths"].([]any)
 		if !drillable && !(hasCode && hasPaths) {
@@ -471,9 +556,8 @@ func GetFileIndicators(msg map[string]any) []FileIndicator {
 				nonEmpty++
 			}
 		}
-		name, _ := part["name"].(string)
 		for _, path := range ExtractPaths(args) {
-			out = append(out, FileIndicator{ToolName: name, Path: path, LineCount: nonEmpty, Drillable: drillable})
+			out = append(out, FileIndicator{ToolName: part.Name, Path: path, LineCount: nonEmpty, Drillable: drillable})
 		}
 	}
 	return out
@@ -581,7 +665,7 @@ func SearchEntriesDetailed(entries []RenderedEntry, messages []map[string]any, q
 		}
 	}
 
-	rawTerms := jsSplitWhitespace(rawQuery)
+	rawTerms := queryTerms(rawQuery)
 	terms := filterStopwords(rawTerms)
 	snipRe := snippetRegex(terms)
 
