@@ -413,14 +413,11 @@ func TestBuildSections(t *testing.T) {
 		Blocks:        blocks,
 		TrackCommands: []string{"go"},
 	})
-	if !containsStr(data.EarlyRequests, "port the sanitizer to Go") {
-		t.Fatalf("EarlyRequests = %v", data.EarlyRequests)
+	if !containsStr(data.UserMessages, "port the sanitizer to Go") {
+		t.Fatalf("UserMessages = %v", data.UserMessages)
 	}
-	if !containsStr(data.EarlyRequests, "always use tabs") {
-		t.Fatalf("EarlyRequests = %v, want the second message too", data.EarlyRequests)
-	}
-	if len(data.UserMessages) != 0 {
-		t.Fatalf("UserMessages = %v, want none: only two messages exist", data.UserMessages)
+	if !containsStr(data.UserMessages, "always use tabs") {
+		t.Fatalf("UserMessages = %v, want the second message too", data.UserMessages)
 	}
 	joinedFiles := strings.Join(data.FilesAndChanges, "\n")
 	if !strings.Contains(joinedFiles, "Modified: sanitize.go") || !strings.Contains(joinedFiles, "Read: main.go") {
@@ -437,26 +434,9 @@ func TestBuildSections(t *testing.T) {
 	}
 }
 
-// TestBuildSections_HasEarlyRequestsSkipsTheFirstMessages pins
-// build-sections.ts hasEarlyRequests: with the previous summary already holding
-// the early requests, this compaction's first messages are ordinary user
-// messages.
-func TestBuildSections_HasEarlyRequestsSkipsTheFirstMessages(t *testing.T) {
-	blocks := []NormalizedBlock{
-		userBlock("the original task book", 0, true),
-		userBlock("a follow-up question", 1, true),
-	}
-	data := BuildSections(BuildSectionsInput{Blocks: blocks, HasEarlyRequests: true})
-	if len(data.EarlyRequests) != 0 {
-		t.Fatalf("EarlyRequests = %v, want none", data.EarlyRequests)
-	}
-	if len(data.UserMessages) != 2 {
-		t.Fatalf("UserMessages = %v, want both messages", data.UserMessages)
-	}
-}
-
-// TestBuildSections_EarlyRequestsCapAtThree pins EARLY_REQUESTS_KEPT.
-func TestBuildSections_EarlyRequestsCapAtThree(t *testing.T) {
+// TestBuildSections_AllUserMessagesGoToUserMessages pins #67: without
+// [Early Session Requests], every user message enters [User Messages].
+func TestBuildSections_AllUserMessagesGoToUserMessages(t *testing.T) {
 	blocks := []NormalizedBlock{
 		userBlock("first request", 0, true),
 		userBlock("second request", 1, true),
@@ -464,25 +444,23 @@ func TestBuildSections_EarlyRequestsCapAtThree(t *testing.T) {
 		userBlock("fourth request", 3, true),
 	}
 	data := BuildSections(BuildSectionsInput{Blocks: blocks})
-	if len(data.EarlyRequests) != 3 || data.EarlyRequests[0] != "first request" {
-		t.Fatalf("EarlyRequests = %v, want the first three", data.EarlyRequests)
-	}
-	if !containsStr(data.UserMessages, "fourth request") {
-		t.Fatalf("UserMessages = %v, want the fourth request", data.UserMessages)
+	for _, want := range []string{"first request", "second request", "third request", "fourth request"} {
+		if !containsStr(data.UserMessages, want) {
+			t.Fatalf("UserMessages = %v, missing %q", data.UserMessages, want)
+		}
 	}
 }
 
-// TestBuildSections_InjectedStaysOutOfBothSections pins the injected filter end
-// to end: an extension message renders in the brief but reaches neither
-// section.
-func TestBuildSections_InjectedStaysOutOfBothSections(t *testing.T) {
+// TestBuildSections_InjectedStaysOutOfUserMessages pins the injected filter end
+// to end: an extension message renders in the brief but stays out of [User Messages].
+func TestBuildSections_InjectedStaysOutOfUserMessages(t *testing.T) {
 	blocks := []NormalizedBlock{
 		userBlockInjected("an extension note", 0, true, true),
 		userBlock("the real task", 1, true),
 	}
 	data := BuildSections(BuildSectionsInput{Blocks: blocks})
-	if containsStr(data.EarlyRequests, "an extension note") || containsStr(data.UserMessages, "an extension note") {
-		t.Fatalf("an injected message reached a section: %v / %v", data.EarlyRequests, data.UserMessages)
+	if containsStr(data.UserMessages, "an extension note") {
+		t.Fatalf("an injected message reached UserMessages: %v", data.UserMessages)
 	}
 	if !strings.Contains(data.BriefTranscript, "an extension note") {
 		t.Fatalf("the injected message is missing from the brief:\n%s", data.BriefTranscript)
@@ -632,5 +610,20 @@ func TestExtractUserMessages_InjectedSurvivesNormalize(t *testing.T) {
 	data := BuildSections(BuildSectionsInput{Blocks: blocks})
 	if !strings.Contains(data.BriefTranscript, "the real task: port the extractor to Go") {
 		t.Fatalf("the injected message is missing from the brief:\n%s", data.BriefTranscript)
+	}
+}
+
+// TestFilterNoise_PreservesUserSourceRef pins #69: cleaned user blocks keep
+// their global #N source index so [user] lines in the brief carry (#N).
+func TestFilterNoise_PreservesUserSourceRef(t *testing.T) {
+	blocks := FilterNoise(Normalize([]map[string]any{
+		{"role": "user", "content": "<system-reminder>noise</system-reminder>keep this request"},
+	}, []int{42}))
+	if len(blocks) != 1 || !blocks[0].HasSource || blocks[0].SourceIndex != 42 {
+		t.Fatalf("FilterNoise dropped user source ref: %#v", blocks)
+	}
+	brief := StringifyBrief(BuildBriefSections(blocks))
+	if !strings.Contains(brief, "keep this request (#42)") {
+		t.Fatalf("brief missing user (#42) ref:\n%s", brief)
 	}
 }

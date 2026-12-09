@@ -19,9 +19,6 @@ var stdinHeredocCommitRe = mustCompile(`git` + jsSpace + `+commit[^\n]*?(?:` + j
 	jsSpace + `+--file)(?:` + jsSpace + `+|=)-` + jsSpace +
 	`[^\n]*?<<-?` + jsSpace + `*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))[^\n]*(?:\r?\n|\\n)`)
 
-// hashRe is commits.ts HASH_RE.
-var hashRe = mustCompile(`\b([0-9a-f]{7,12})\b`)
-
 // heredocCommitCmdRe is commits.ts HEREDOC_COMMIT_CMD_RE.
 var heredocCommitCmdRe = mustCompile(`^git` + jsSpace + `+commit[^\n"'&;|]*?` + jsSpace + `-[A-Za-z]*m` + jsSpace +
 	`+"\$\(cat` + jsSpace + `+<<-?` + jsSpace + `*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))(?:` + jsSpace +
@@ -103,11 +100,14 @@ func subjectFromHeredocCmd(command string) (string, bool) {
 // heredocOpenerRe is commits.ts's `/^\$\(cat\s+<</`.
 var heredocOpenerRe = mustCompile(`^\$\(cat` + jsSpace + `+<<`)
 
-// bracketHashRe is commits.ts's `/\[\S+\s+([0-9a-f]{7,12})\]/`.
-var bracketHashRe = mustCompile(`\[` + jsNotSpace + `+` + jsSpace + `+([0-9a-f]{7,12})\]`)
+// git commit's own line: `[main <hash>]`, `[main (root-commit) <hash>]`, `[detached HEAD <hash>]`.
+var bracketHashRe = mustCompile(`\[(?:detached HEAD|` + jsNotSpace + `+)(?: \(root-commit\))? ([0-9a-f]{7,12})\]`)
 
 // rangeHashRe is commits.ts's `/\b([0-9a-f]{7,12})\.\.([0-9a-f]{7,12})\b/`.
 var rangeHashRe = mustCompile(`\b([0-9a-f]{7,12})\.\.([0-9a-f]{7,12})\b`)
+
+// bareHashLineRe matches a line holding only a hash (`git rev-parse --short HEAD`) or rtk `ok <hash>`.
+var bareHashLineRe = mustCompile(`(?:^|\n)` + jsSpace + `*(?:ok` + jsSpace + `+)?([0-9a-f]{7,12})` + jsSpace + `*(?:$|\n)`)
 
 // subjectFromStdinHeredoc is commits.ts subjectFromStdinHeredoc(): the first
 // heredoc body line of a `git commit -F -` command.
@@ -135,10 +135,14 @@ var commitStartRe = mustCompile(`\bgit` + jsSpace + `+commit\b`)
 var commandBoundaryBeforeRe = mustCompile(`(?:^|[;&|(\n])` + jsSpace + `*$`)
 
 // commitSegments is commits.ts commitSegments(): one slice per `git commit`
-// command in cmd.
+// command in cmd, skipping occurrences inside non-shell heredoc bodies (#71).
 func commitSegments(command string) []string {
 	starts := make([]int, 0, 2)
+	isData := inHeredocData(command)
 	for _, loc := range commitStartRe.FindAllStringIndex(command, -1) {
+		if isData(loc[0]) {
+			continue
+		}
 		if len(starts) == 0 || commandBoundaryBeforeRe.MatchString(command[:loc[0]]) {
 			starts = append(starts, loc[0])
 		}
@@ -169,7 +173,14 @@ func commitGroup(segment string, match []int, index int) (string, bool) {
 // subjectOf is commits.ts subjectOf(): the subject of the one `git commit` in
 // seg, or "" when it cannot be read.
 func subjectOf(seg string) string {
-	match := commitMsgRe.FindStringSubmatchIndex(seg)
+	isData := inHeredocData(seg)
+	var match []int
+	for _, m := range commitMsgRe.FindAllStringSubmatchIndex(seg, -1) {
+		if !isData(m[0]) {
+			match = m
+			break
+		}
+	}
 	if match == nil {
 		// TS: `subjectFromStdinHeredoc(seg) ?? ""`.
 		if subject, ok := subjectFromStdinHeredoc(seg); ok {
@@ -205,62 +216,67 @@ func subjectOf(seg string) string {
 	return message
 }
 
-// hashFromResults is commits.ts hashFromResults(): the hash of a lone commit,
-// the first hash-looking text of the next tool results winning.
-func hashFromResults(results []string) (string, bool) {
+// hashSubjectLineRe is commits.ts HASH_SUBJECT_LINE_RE: `[branch <hash>] <subject>`,
+// `<hash> [(refs)] <subject>`, or `ok ✓ <hash> <subject>` (rtk).
+var hashSubjectLineRe = mustCompile(`(?:\[` + jsNotSpace + `+` + jsSpace + `+([0-9a-f]{7,12})\]|^` + jsSpace +
+	`*(?:ok` + jsSpace + `+(?:✓` + jsSpace + `+)?)?([0-9a-f]{7,12})(?:` + jsSpace + `+\([^)]*\))?)` + jsSpace + `+(` + jsDot + `*)`)
+
+var cutShortSuffixRe = mustCompile(`(?:\.\.\.|…)$`)
+
+// hashForSubject returns the hash from an output line naming the commit's subject (#71).
+func hashForSubject(results []string, message string, cutShort bool) (string, bool) {
 	for _, text := range results {
+		for _, line := range jsSplitLines(text) {
+			match := hashSubjectLineRe.FindStringSubmatch(line)
+			if match == nil {
+				continue
+			}
+			shown := jsTrimSpace(match[3])
+			hash := match[1]
+			if hash == "" {
+				hash = match[2]
+			}
+			if shown == message {
+				return hash, true
+			}
+			start := jsTrimRightSpace(cutShortSuffixRe.ReplaceAllString(shown, ""))
+			if cutShort && start != "" && strings.HasPrefix(message, start) {
+				return hash, true
+			}
+		}
+	}
+	return "", false
+}
+
+// hashFromResults returns the hash of a lone commit only when tied to the commit (#71).
+func hashFromResults(results []string, message string) (string, bool) {
+	for _, text := range results {
+		if hash, ok := hashForSubject([]string{text}, message, true); ok {
+			return hash, true
+		}
 		if m := bracketHashRe.FindStringSubmatch(text); m != nil {
 			return m[1], true
 		}
 		if m := rangeHashRe.FindStringSubmatch(text); m != nil {
 			return m[2], true
 		}
-		if m := hashRe.FindStringSubmatch(text); m != nil {
+		if m := bareHashLineRe.FindStringSubmatch(text); m != nil {
 			return m[1], true
 		}
 	}
 	return "", false
 }
 
-// hashSubjectLineRe is commits.ts HASH_SUBJECT_LINE_RE: `[branch <hash>]
-// <subject>` (git commit) or `<hash> [(refs)] <subject>` (git log --oneline).
-// The JS pattern carries no /m flag; it is applied per line by hashForSubject.
-var hashSubjectLineRe = mustCompile(`(?:\[` + jsNotSpace + `+` + jsSpace + `+([0-9a-f]{7,12})\]|^` + jsSpace +
-	`*([0-9a-f]{7,12})(?:` + jsSpace + `+\([^)]*\))?)` + jsSpace + `+(` + jsDot + `*)`)
-
-// hashForSubject is commits.ts hashForSubject(): the hash of one of several
-// commits in a command — only an output line naming that commit's subject
-// counts.
-func hashForSubject(results []string, message string) (string, bool) {
-	for _, text := range results {
-		for _, line := range jsSplitLines(text) {
-			m := hashSubjectLineRe.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			if jsTrimSpace(m[3]) != message {
-				continue
-			}
-			if m[1] != "" {
-				return m[1], true
-			}
-			if m[2] != "" {
-				return m[2], true
-			}
-		}
-	}
-	return "", false
+func commitHasHash(c CommitInfo) bool {
+	return c.HasHash && c.Hash != ""
 }
 
-// commitHasHash reports whether a commit carries a hash (TS's truthy `c.hash`).
-func commitHasHash(commit CommitInfo) bool {
-	return commit.HasHash && commit.Hash != ""
-}
-
-// ExtractCommits is commits.ts extractCommits(): every `git commit` command of a
-// bash tool call, paired with the hash the following tool results printed.
-func ExtractCommits(blocks []NormalizedBlock) []CommitInfo {
+// ExtractCommits is commits.ts extractCommits(): commits from bash tool calls
+// (and nested bash calls from scripts, #74), paired with hashes from results (#71).
+func ExtractCommits(input []NormalizedBlock) []CommitInfo {
 	commits := make([]CommitInfo, 0, 4)
+	blocks := WithNestedCalls(input)
+
 	for i := 0; i < len(blocks); i++ {
 		block := blocks[i]
 		if block.Kind != KindToolCall || block.Name != "bash" {
@@ -282,17 +298,13 @@ func ExtractCommits(blocks []NormalizedBlock) []CommitInfo {
 			if message == "" {
 				continue
 			}
-			// With several commits one output cannot be split reliably, so a
-			// hash is taken only when its line names this subject.
-			hash := ""
-			hasHash := false
+			var hash string
+			var hasHash bool
 			if len(segments) == 1 {
-				hash, hasHash = hashFromResults(results)
+				hash, hasHash = hashFromResults(results, message)
 			} else {
-				hash, hasHash = hashForSubject(results, message)
+				hash, hasHash = hashForSubject(results, message, false)
 			}
-			// One entry per commit: the same message seen hashless (`-q` prints
-			// no hash) and hashed is one commit, keep the hashed one.
 			duplicate := -1
 			for k, existing := range commits {
 				if existing.Message != message {
@@ -316,8 +328,6 @@ func ExtractCommits(blocks []NormalizedBlock) []CommitInfo {
 	return commits
 }
 
-// FormatCommits is commits.ts formatCommits(): the most recent `limit` commits
-// as "hash: subject" lines.
 func FormatCommits(commits []CommitInfo, limit int) []string {
 	lines := make([]string, 0, limit)
 	items := commits

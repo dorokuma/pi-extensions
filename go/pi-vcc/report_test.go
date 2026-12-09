@@ -150,7 +150,7 @@ func TestReport_PreviewClipsLongSummaries(t *testing.T) {
 }
 
 func TestReport_SectionCountOf(t *testing.T) {
-	summary := "[Early Session Requests]\n- x\n[Files And Changes]\nModified: a.go\n[User Messages]\n- y"
+	summary := "[Files And Changes]\n- Modified: a.go\n[Commits]\n- abc: fix\n[User Messages]\n- y"
 	if got := sectionCountOf(summary); got != 3 {
 		t.Fatalf("sectionCountOf = %d, want 3", got)
 	}

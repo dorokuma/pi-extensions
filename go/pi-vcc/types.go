@@ -19,6 +19,15 @@ const (
 	KindBash BlockKind = "bash"
 )
 
+// NestedCall is types.ts NestedCall: a tool call another tool made while it
+// ran (a codemode script's tools.* call), from Pi's nestedCalls record (#74).
+type NestedCall struct {
+	Name   string
+	Args   map[string]any
+	Status string
+	Error  string
+}
+
 // NormalizedBlock is one unit of the normalized transcript. Only the fields a
 // variant uses are set; the rest keep their zero value (TS's absent
 // properties).
@@ -29,12 +38,14 @@ type NormalizedBlock struct {
 	Text string
 	// Injected is types.ts `injected`: the text came from an extension
 	// custom_message rather than from the user. It renders in the brief but is
-	// not read into [Early Session Requests] or [User Messages].
+	// not read into [User Messages].
 	Injected bool
 	// Name is a tool call's name or a tool result's tool name.
 	Name string
 	// Args is a tool call's argument object.
 	Args map[string]any
+	// Nested holds calls a tool made while it ran, read from its toolResult (#74).
+	Nested []NestedCall
 	// Command and Output are a bash block's command and captured output.
 	Command string
 	Output  string
@@ -90,12 +101,9 @@ const (
 
 // SectionData is src/sections.ts SectionData: everything formatSummary renders.
 type SectionData struct {
-	// EarlyRequests is the session's first user messages, pinned across
-	// compactions (extract/user-messages.ts).
-	EarlyRequests   []string
 	FilesAndChanges []string
 	Commits         []string
-	// UserMessages is the newest user messages after the early requests.
+	// UserMessages is the newest user messages.
 	UserMessages []string
 	// TrackedCommands is populated only when settings.trackCommands is
 	// non-empty (see settings.go).

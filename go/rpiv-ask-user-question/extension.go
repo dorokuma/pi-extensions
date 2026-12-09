@@ -17,7 +17,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 	"sync"
 
 	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
@@ -274,11 +273,24 @@ func emitPrompt(ctx sdk.Context, typed QuestionParams, toolCallID string) {
 	})
 }
 
-// emitBlocked publishes ASK_USER_BLOCKED_EVENT.
+// blockedMessage returns the localized status line shown while awaiting an answer (+2.16.0).
+func blockedMessage() string {
+	return T("status.blocked", "Waiting for your answer")
+}
+
+// emitBlocked publishes ASK_USER_BLOCKED_EVENT and HERDR_BLOCKED_EVENT (+2.16.0).
 func emitBlocked(ctx sdk.Context, active bool, toolCallID string) {
 	ctx.Events().Emit(AskUserBlockedEvent, BlockedEventPayload{
 		Active:     active,
 		ToolCallID: strPtr(toolCallID),
+	})
+	label := ""
+	if active {
+		label = blockedMessage()
+	}
+	ctx.Events().Emit(HerdrBlockedEvent, HerdrBlockedEventPayload{
+		Active: active,
+		Label:  label,
 	})
 }
 
@@ -539,7 +551,13 @@ func mountQuestionnaire(
 	})
 	defer open.Detach()
 
-	options := sdk.RemoteOverlayOptions{}
+	// PiG owns the OSC 7501 lifecycle; resolved per mount so locale changes take effect (+2.16.0).
+	options := sdk.RemoteOverlayOptions{
+		Blocked: &sdk.RemoteOverlayBlocked{
+			Kind:    "question",
+			Message: blockedMessage(),
+		},
+	}
 	if presentation.Overlay {
 		percent := func(text string) *sdk.OverlaySize {
 			return &sdk.OverlaySize{Value: parsePercent(text), Percent: true}
@@ -768,15 +786,13 @@ func BuildItemsForQuestion(question QuestionData) []WrappingSelectItem {
 	return items
 }
 
-// renderToolCall mirrors renderCall.
+// renderToolCall mirrors renderCall (+2.16.0 transcript fixes).
 func renderToolCall(ctx sdk.Context, args map[string]any, _ sdk.ToolRenderContext, width int) ([]string, error) {
-	params := decodeQuestionParams(args)
-	theme := ctx.UITheme()
-	return renderAskCallWidth(&params, theme, width), nil
+	return renderAskCallAny(args, ctx.UITheme()).Render(width), nil
 }
 
 // renderToolResult mirrors renderResult, including the error and cancelled
-// receipts.
+// receipts (+2.16.0 transcript fixes).
 func renderToolResult(
 	ctx sdk.Context,
 	result sdk.ToolRenderResult,
@@ -784,36 +800,15 @@ func renderToolResult(
 	render sdk.ToolRenderContext,
 	width int,
 ) ([]string, error) {
-	var args *QuestionParams
-	if render.Args != nil {
-		decoded := decodeQuestionParams(render.Args)
-		args = &decoded
-	}
 	view := ToolResultView{Details: result.Details}
 	for _, block := range result.Content {
 		text, _ := block["text"].(string)
 		view.Content = append(view.Content, ToolContent{Type: "text", Text: text})
 	}
-	return RenderAskResultLines(view, args, ctx.UITheme(), options.Expanded, render.IsError, width), nil
+	return renderAskResultAny(view, render.Args, ctx.UITheme(), options.Expanded, render.IsError).Render(width), nil
 }
 
 // renderAskCallWidth renders the call line at the host's width.
 func renderAskCallWidth(args *QuestionParams, theme sdk.UITheme, width int) []string {
-	title := theme.Fg("toolTitle", theme.Bold("Ask"))
-	headers := make([]string, 0, 4)
-	if args != nil {
-		for _, question := range args.Questions {
-			if question.Header != "" {
-				headers = append(headers, question.Header)
-			}
-		}
-	}
-	text := title
-	if len(headers) > 0 {
-		text = title + " " + theme.Fg("accent", strings.Join(headers, " · "))
-	}
-	if width <= 0 {
-		return []string{text}
-	}
-	return []string{truncateToWidth(text, width, "…", false)}
+	return RenderAskCall(args, theme).Render(width)
 }

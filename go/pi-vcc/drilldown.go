@@ -78,11 +78,11 @@ type contentBearingCall struct {
 }
 
 // findContentBearingCalls is drill-down.ts findContentBearingCalls().
-func findContentBearingCalls(content any) []contentBearingCall {
+func findContentBearingCalls(msg map[string]any) []contentBearingCall {
 	results := make([]contentBearingCall, 0, 2)
-	for _, part := range toolCallParts(content) {
-		args, _ := part["arguments"].(map[string]any)
-		if args == nil {
+	for _, part := range ToolCallsOf(msg) {
+		args := part.Args
+		if len(args) == 0 {
 			continue
 		}
 		if !IsContentBearing(args) {
@@ -92,8 +92,7 @@ func findContentBearingCalls(content any) []contentBearingCall {
 		if !ok {
 			continue
 		}
-		name, _ := part["name"].(string)
-		call := contentBearingCall{Name: name, Path: path}
+		call := contentBearingCall{Name: part.Name, Path: path}
 		if text, ok := args["content"].(string); ok {
 			call.Content = text
 			call.HasContent = true
@@ -121,11 +120,8 @@ func findContentBearingCalls(content any) []contentBearingCall {
 	return results
 }
 
-// drillPreviewLimit and drillMaxFullBytes are drill-down.ts's display limits.
-const (
-	drillPreviewLimit = 30
-	drillMaxFullBytes = 50 * 1024
-)
+// drillPreviewLimit is drill-down.ts's preview line limit.
+const drillPreviewLimit = 30
 
 // formatToolCallContent is drill-down.ts formatToolCallContent().
 func formatToolCallContent(call contentBearingCall, entryIndex int, full bool, offset int, hasOffset bool, limit int, hasLimit bool) string {
@@ -152,18 +148,7 @@ func formatToolCallContent(call contentBearingCall, entryIndex int, full bool, o
 	indexText := jsNumberString(float64(entryIndex))
 
 	if full {
-		// drill-down.ts gates on the UTF-8 byte length (`Buffer.byteLength(body,
-		// "utf8") > MAX_FULL_BYTES`) but cuts with `body.slice(0, MAX_FULL_BYTES)`,
-		// i.e. a UTF-16 code-unit slice. Slicing Go bytes instead would chop a
-		// multi-byte character in half at the 50KB boundary, so the cut goes
-		// through jsSlice; the shortfall stays a byte difference, exactly as TS's
-		// `Buffer.byteLength(body, "utf8") - MAX_FULL_BYTES` reports it.
-		if len(body) > drillMaxFullBytes {
-			truncated := jsSlice(body, 0, drillMaxFullBytes)
-			return "File: " + call.Path + "\nTool: " + call.Name + "\n\n" + truncated + "\n\n... (" +
-				jsNumberString(float64(len(body)-drillMaxFullBytes)) + " more bytes — file exceeds 50KB display limit. Use #" +
-				indexText + ":" + call.Path + ":" + jsNumberString(float64(drillPreviewLimit)) + " for next page.)"
-		}
+		// The 50 KB cap on every recall result (runRecall) applies here too (#68).
 		return "File: " + call.Path + "\nTool: " + call.Name + "\n\n" + body
 	}
 
@@ -236,7 +221,7 @@ func ExpandEntryFile(sessionFile string, entryIndex int, pathPattern string, ful
 		return "Entry #" + jsNumberString(float64(entryIndex)) + " not found in session history."
 	}
 	msg := loaded.RawMessages[pos]
-	calls := findContentBearingCalls(msg["content"])
+	calls := findContentBearingCalls(msg)
 	indexText := jsNumberString(float64(entryIndex))
 
 	// Special case: the "file" keyword selects the entry's file operations.

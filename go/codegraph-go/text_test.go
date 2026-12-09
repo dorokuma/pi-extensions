@@ -25,6 +25,8 @@ func TestDefaults(t *testing.T) {
 		{map[string]any{"action": "callers"}, map[string]any{"action": "callers", "max_results": 40}},
 		{map[string]any{"action": "callees", "max_results": 900}, map[string]any{"action": "callees", "max_results": 80}},
 		{map[string]any{"action": "impact", "max": -1}, map[string]any{"action": "impact", "max": 40}},
+		// impact depth is forwarded untouched to the server (matching TS bridge; server defaults <=0 to 2 and caps >5 at 5).
+		{map[string]any{"action": "impact", "depth": 3}, map[string]any{"action": "impact", "depth": 3, "max_results": 40}},
 		{map[string]any{"action": "explore", "max": 0}, map[string]any{"action": "explore", "skipCode": true}},
 		{map[string]any{"action": "explore", "max": 999, "skipCode": false}, map[string]any{"action": "explore", "max": 60, "skipCode": false}},
 		{map[string]any{"action": "explore", "max": nil, "skipCode": nil}, map[string]any{"action": "explore", "skipCode": nil}},

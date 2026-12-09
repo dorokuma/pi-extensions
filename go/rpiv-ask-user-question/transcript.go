@@ -1,7 +1,7 @@
 package rpivaskuserquestion
 
-// Ports view/transcript.ts (v2.15.0): the tool call and result renderers the
-// transcript shows.
+// Ports view/transcript.ts (v2.15.0 + 2.16.0 transcript fixes): the tool call
+// and result renderers the transcript shows.
 
 import (
 	"strings"
@@ -24,41 +24,98 @@ type ToolResultView struct {
 	Details any
 }
 
-// widthLines renders lines laid out at render time, so wrapping follows the
-// terminal width.
+// recordedQuestions decodes raw or typed tool arguments as recorded in a
+// session transcript (2.16.0). A replayed session can hand renderers
+// double-encoded JSON strings; non-array values yield nil, and non-object
+// elements keep their index slot with empty header/question so answer indices
+// stay aligned without crashing the render path.
+func recordedQuestions(args any) []QuestionData {
+	switch typed := args.(type) {
+	case nil:
+		return nil
+	case *QuestionParams:
+		if typed == nil {
+			return nil
+		}
+		return typed.Questions
+	case QuestionParams:
+		return typed.Questions
+	case map[string]any:
+		prepared, _ := PrepareQuestionArguments(typed)
+		if prepared == nil {
+			prepared = typed
+		}
+		rawQuestions, ok := prepared["questions"].([]any)
+		if !ok {
+			return nil
+		}
+		questions := make([]QuestionData, 0, len(rawQuestions))
+		for _, item := range rawQuestions {
+			fields, ok := item.(map[string]any)
+			if !ok {
+				questions = append(questions, QuestionData{})
+				continue
+			}
+			var q QuestionData
+			if h, ok := fields["header"].(string); ok {
+				q.Header = h
+			}
+			if text, ok := fields["question"].(string); ok {
+				q.Question = text
+			}
+			questions = append(questions, q)
+		}
+		return questions
+	default:
+		return nil
+	}
+}
+
+// widthLines renders lines laid out at render time, clamping every line to the
+// terminal width (2.16.0) so no receipt branch can hand PiG a wider line.
 type widthLines struct {
 	layout func(width int) []string
 }
 
-// Render runs the layout.
-func (w widthLines) Render(width int) []string { return w.layout(width) }
+// Render runs the layout and clamps each line to width when width > 0.
+func (w widthLines) Render(width int) []string {
+	lines := w.layout(width)
+	if width <= 0 {
+		return lines
+	}
+	clamped := make([]string, len(lines))
+	for i, line := range lines {
+		clamped[i] = truncateToWidth(line, width, "…", false)
+	}
+	return clamped
+}
 
 // RenderAskCall mirrors renderAskCall: `Ask Format · Migration`, where the
-// headers name the questions. The returned component lays the line out at the
-// host's render width, exactly as the TS WidthLines component does — so a
-// truncated width truncates, and a comfortable width shows the full line.
+// headers name the questions. Width truncation happens uniformly in
+// widthLines.Render.
 func RenderAskCall(args *QuestionParams, theme sdk.UITheme) widthLines {
+	return renderAskCallAny(args, theme)
+}
+
+func renderAskCallAny(args any, theme sdk.UITheme) widthLines {
 	title := theme.Fg("toolTitle", theme.Bold("Ask"))
 	headers := make([]string, 0)
-	if args != nil {
-		for _, question := range args.Questions {
-			if question.Header != "" {
-				headers = append(headers, question.Header)
-			}
+	for _, question := range recordedQuestions(args) {
+		if question.Header != "" {
+			headers = append(headers, question.Header)
 		}
 	}
 	text := title
 	if len(headers) > 0 {
 		text = title + " " + theme.Fg("accent", strings.Join(headers, " · "))
 	}
-	return widthLines{layout: func(width int) []string {
-		return []string{truncateToWidth(text, width, "…", false)}
+	return widthLines{layout: func(int) []string {
+		return []string{text}
 	}}
 }
 
-// RenderAskResultLines mirrors renderAskResult, returning the rendered lines.
-// A failure shows `✗` with the first line of the model-facing message; a
-// declined questionnaire shows a dimmed `✗ no answer`.
+// RenderAskResultLines mirrors renderAskResult, returning the rendered lines
+// clamped to width.
 func RenderAskResultLines(
 	result ToolResultView,
 	args *QuestionParams,
@@ -66,28 +123,7 @@ func RenderAskResultLines(
 	expanded, isError bool,
 	width int,
 ) []string {
-	details, ok := asQuestionnaireResult(result.Details)
-	if isError || (ok && details.Error != nil) {
-		return []string{theme.Fg("error", "✗ "+firstTextLine(result))}
-	}
-	if !ok {
-		return []string{theme.Fg("success", "✓")}
-	}
-	if details.Cancelled {
-		return []string{theme.Fg("dim", "✗ "+T("transcript.no_answer", "no answer"))}
-	}
-	var questions []QuestionData
-	if args != nil {
-		questions = args.Questions
-	}
-	if len(questions) > 1 {
-		return tableLines(*details, questions, theme, expanded, width)
-	}
-	var questionText string
-	if len(questions) > 0 {
-		questionText = questions[0].Question
-	}
-	return singleLines(*details, questionText, theme, expanded, width)
+	return renderAskResultAny(result, args, theme, expanded, isError).Render(width)
 }
 
 // RenderAskResult mirrors renderAskResult's component form.
@@ -97,8 +133,35 @@ func RenderAskResult(
 	theme sdk.UITheme,
 	expanded, isError bool,
 ) widthLines {
+	return renderAskResultAny(result, args, theme, expanded, isError)
+}
+
+func renderAskResultAny(
+	result ToolResultView,
+	args any,
+	theme sdk.UITheme,
+	expanded, isError bool,
+) widthLines {
 	return widthLines{layout: func(width int) []string {
-		return RenderAskResultLines(result, args, theme, expanded, isError, width)
+		details, ok := asQuestionnaireResult(result.Details)
+		if isError || (ok && details.Error != nil) {
+			return []string{theme.Fg("error", "✗ "+firstTextLine(result))}
+		}
+		if !ok {
+			return []string{theme.Fg("success", "✓")}
+		}
+		if details.Cancelled {
+			return []string{theme.Fg("dim", "✗ "+T("transcript.no_answer", "no answer"))}
+		}
+		questions := recordedQuestions(args)
+		if len(questions) > 1 {
+			return tableLines(*details, questions, theme, expanded, width)
+		}
+		var questionText string
+		if len(questions) > 0 {
+			questionText = questions[0].Question
+		}
+		return singleLines(*details, questionText, theme, expanded, width)
 	}}
 }
 
@@ -244,9 +307,6 @@ func answerText(answer *QuestionAnswer, theme sdk.UITheme) string {
 }
 
 // stripRecommended mirrors label(): `text.replace(/\s*\(Recommended\)$/, "")`.
-// The regex matches an optional run of whitespace followed by the literal suffix
-// at end-of-string, so `"Use  (Recommended)"` becomes `"Use"` and a label that is
-// only the suffix becomes the empty string.
 func stripRecommended(text string) string {
 	const suffix = "(Recommended)"
 	if !strings.HasSuffix(text, suffix) {

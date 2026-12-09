@@ -79,8 +79,8 @@ func TestHook_SessionBeforeCompactProducesSummary(t *testing.T) {
 	if summary == "" {
 		t.Fatal("the hook returned no summary")
 	}
-	if !strings.Contains(summary, "[Early Session Requests]") {
-		t.Fatalf("the summary has no early session requests:\n%s", summary)
+	if !strings.Contains(summary, "[User Messages]") {
+		t.Fatalf("the summary has no user messages:\n%s", summary)
 	}
 	details, _ := compaction["details"].(map[string]any)
 	if details["compactor"] != CompactionDetailsCompactor {
@@ -258,18 +258,6 @@ func TestHook_SessionCompactSendsPendingFollowUp(t *testing.T) {
 	// The pending prompt is consumed, not repeated.
 	if _, ok := state.takePendingFollowUp(); ok {
 		t.Fatal("the pending follow-up survived the compaction")
-	}
-}
-
-// TestHook_PiVersionHonoursEnv pins the auto-continue gate's version source.
-func TestHook_PiVersionHonoursEnv(t *testing.T) {
-	t.Setenv("PI_VCC_PI_VERSION", " 0.84.4 ")
-	if got := PiVersion(); got != "0.84.4" {
-		t.Fatalf("PiVersion = %q, want the trimmed env value", got)
-	}
-	t.Setenv("PI_VCC_PI_VERSION", "   ")
-	if got := PiVersion(); got != "1.0.0" {
-		t.Fatalf("PiVersion = %q, want the PiG default for a blank value", got)
 	}
 }
 

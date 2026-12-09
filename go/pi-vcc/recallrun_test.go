@@ -393,52 +393,57 @@ func TestRunRecall_DrillDownOffPathNote(t *testing.T) {
 	}
 }
 
-// ── the 50 KB output cap (recall-run.ts capOutput, 0.11.2) ───────────────
+// ── the 50 KB UTF-8 byte output cap (recall-run.ts capOutput, 0.12.1 #68) ─
 
 func TestCapOutput_UnderAndAtLimitUnchanged(t *testing.T) {
-	under := strings.Repeat("a", RecallOutputChars-1)
+	under := strings.Repeat("a", RecallOutputBytes-1)
 	if got := capOutput(under); got != under {
 		t.Fatal("a result under 50 KB was clipped")
 	}
-	exact := strings.Repeat("a", RecallOutputChars)
+	exact := strings.Repeat("a", RecallOutputBytes)
 	if got := capOutput(exact); got != exact {
 		t.Fatal("a result of exactly 50 KB was clipped")
 	}
 }
 
-func TestCapOutput_ClipsOverLimit(t *testing.T) {
-	over := strings.Repeat("a", RecallOutputChars+1)
+func TestCapOutput_ClipsOverLimitInBytes(t *testing.T) {
+	over := strings.Repeat("a", RecallOutputBytes+1)
 	got := capOutput(over)
-	if !strings.HasPrefix(got, "Warning: output clipped at "+jsNumberString(float64(RecallOutputChars))+
-		" of "+jsNumberString(float64(RecallOutputChars+1))+" chars") {
+	if !strings.HasPrefix(got, "Warning: output clipped at "+jsNumberString(float64(RecallOutputBytes))+
+		" of "+jsNumberString(float64(RecallOutputBytes+1))+" bytes") {
 		t.Fatalf("the clip warning is missing:\n%.200s", got)
 	}
 	if !strings.HasSuffix(got, "\n...[clipped at 50 KB]") {
 		t.Fatalf("the tail marker is missing:\n%s", got[len(got)-120:])
 	}
-	// The body is the first RecallOutputChars units; the warning and marker
-	// add a bounded overhead on top, as upstream does.
-	if jsLen(got) > RecallOutputChars+300 {
-		t.Fatalf("the clipped body was not bounded: %d units", jsLen(got))
+	if len(got) > RecallOutputBytes+300 {
+		t.Fatalf("the clipped body was not bounded: %d bytes", len(got))
+	}
+
+	// CJK characters count as 3 UTF-8 bytes each, so 20000 runes (60000 bytes)
+	// must clip at <= 50 KB rather than passing through as 20000 chars (#68).
+	cjk := strings.Repeat("语", 20000)
+	gotCJK := capOutput(cjk)
+	if !strings.HasPrefix(gotCJK, "Warning: output clipped at ") || !strings.Contains(gotCJK, " of 60000 bytes") {
+		t.Fatalf("CJK byte cap failed:\n%.200s", gotCJK)
 	}
 }
 
-func TestCapOutput_NeverSplitsASurrogatePair(t *testing.T) {
-	// The pair straddles the cap: unit RecallOutputChars-1 is its high
-	// surrogate, so the cut moves one unit earlier and drops the pair whole.
-	straddle := strings.Repeat("a", RecallOutputChars-1) + "\U0001D54F" + "tail"
+func TestCapOutput_NeverSplitsUTF8Rune(t *testing.T) {
+	// 3-byte rune straddles the byte limit.
+	straddle := strings.Repeat("a", RecallOutputBytes-1) + "语" + "tail"
 	got := capOutput(straddle)
-	if !strings.Contains(got, "clipped at "+jsNumberString(float64(RecallOutputChars-1))+" of ") {
-		t.Fatalf("the cut was not moved before the pair:\n%.200s", got)
+	if !strings.Contains(got, "clipped at "+jsNumberString(float64(RecallOutputBytes-1))+" of ") {
+		t.Fatalf("the cut was not moved before the multi-byte rune:\n%.200s", got)
 	}
-	if strings.Contains(got, "\U0001D54F") {
-		t.Fatal("the surrogate pair leaked past the cut")
+	if strings.Contains(got, "语") {
+		t.Fatal("the straddling rune leaked past the cut")
 	}
-	// A pair that ends exactly at the cap fits whole and is kept.
-	fits := strings.Repeat("a", RecallOutputChars-2) + "\U0001D54F" + "tail"
+	// 4-byte rune ending exactly at RecallOutputBytes fits whole and is kept.
+	fits := strings.Repeat("a", RecallOutputBytes-4) + "\U0001D54F" + "tail"
 	got = capOutput(fits)
-	if !strings.Contains(got, "\U0001D54F") {
-		t.Fatal("a surrogate pair that fits was split")
+	if !strings.Contains(got, "\U0001D54F") || !strings.Contains(got, "clipped at "+jsNumberString(float64(RecallOutputBytes))+" of ") {
+		t.Fatalf("a 4-byte rune that fits at boundary was split:\n%.200s", got)
 	}
 }
 
@@ -460,7 +465,7 @@ func TestRunRecall_ExpandCapsAt50KB(t *testing.T) {
 		t.Fatalf("the tail marker is missing:\n%s", clip(out[len(out)-min(len(out), 120):], 120))
 	}
 	// The warning and marker add a bounded amount around the capped body.
-	if jsLen(out) > RecallOutputChars+512 {
+	if jsLen(out) > RecallOutputBytes+512 {
 		t.Fatalf("the capped output is still %d units", jsLen(out))
 	}
 	// The clipped body still starts with the first expanded entry.
@@ -515,7 +520,7 @@ func TestRunRecall_CapsA600KBSingleLine(t *testing.T) {
 	if !strings.HasSuffix(out, "\n...[clipped at 50 KB]") {
 		t.Fatalf("the tail marker is missing:\n%s", clip(out[len(out)-min(len(out), 120):], 120))
 	}
-	if jsLen(out) > RecallOutputChars+512 {
+	if jsLen(out) > RecallOutputBytes+512 {
 		t.Fatalf("the capped output is still %d units", jsLen(out))
 	}
 	if !strings.Contains(out, "#0 [user]") || !strings.Contains(out, "needle_mark") {

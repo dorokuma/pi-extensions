@@ -241,10 +241,10 @@ func TestSummarizeToolArgs_MultiPath(t *testing.T) {
 
 // TestToolOneLiner_MultiPath pins brief.ts toolOneLiner()'s ` +N` tail.
 func TestToolOneLiner_MultiPath(t *testing.T) {
-	if got := toolOneLiner("edit", map[string]any{"paths": []any{"/a", "/b"}}); got != `* edit "/a" +1` {
+	if got := toolOneLiner(NormalizedBlock{Kind: KindToolCall, Name: "edit", Args: map[string]any{"paths": []any{"/a", "/b"}}}); got != `* edit "/a" +1` {
 		t.Fatalf("toolOneLiner = %q, want %q", got, `* edit "/a" +1`)
 	}
-	if got := toolOneLiner("edit", map[string]any{"path": "/a"}); got != `* edit "/a"` {
+	if got := toolOneLiner(NormalizedBlock{Kind: KindToolCall, Name: "edit", Args: map[string]any{"path": "/a"}}); got != `* edit "/a"` {
 		t.Fatalf("toolOneLiner = %q, want %q", got, `* edit "/a"`)
 	}
 }

@@ -169,7 +169,6 @@ func FormatSummary(data SectionData, options FormatSummaryOptions) string {
 	}
 	headerParts := make([]string, 0, 5)
 	for _, part := range []string{
-		section("Early Session Requests", data.EarlyRequests),
 		section("Files And Changes", data.FilesAndChanges),
 		section("Commits", data.Commits),
 		section("Tracked Commands", data.TrackedCommands),

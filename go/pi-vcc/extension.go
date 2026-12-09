@@ -54,6 +54,9 @@ const RecallToolDescription = "Recall earlier parts of this session, including a
 	"  reads edited or retried branches.\n" +
 	"\n" +
 	"#N is the number shown in summary refs like (#12) and in recall results.\n" +
+	"A result marked [ext:<type>] is a message an extension added (a background job\n" +
+	"result, a relayed chat message). It has no #N of its own and is shown under a\n" +
+	"neighbouring entry's; expand: [N] shows that entry and the message.\n" +
 	"Only the current session is searchable. One result is capped at 50 KB."
 
 // RecallToolPromptSnippet is tools/recall.ts's promptSnippet.
@@ -117,6 +120,7 @@ func Extension() *sdk.Extension {
 	ext := sdk.New(ExtensionName)
 	ScaffoldSettings()
 	RegisterBeforeCompactHook(ext)
+	RegisterBeforeTreeHook(ext)
 	RegisterPiVccCommand(ext)
 	RegisterVccRecallCommand(ext)
 	RegisterRecallTool(ext)
@@ -318,10 +322,10 @@ func RegisterVccRecallCommand(ext *sdk.Extension) {
 			return nil
 		}
 		request := ParseCommandRequest(args)
-		view := OpenRecallView(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx})
+		view := OpenRecallViewWithSkip(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx}, LoadSettingsDefault().SkipCustomTypes)
 		content := RunRecall(request, view, commandPagingHints)
 		trigger := true
-		return ctx.SendMessage("vcc-recall", content, true, sdk.SendMessageOptions{TriggerTurn: &trigger})
+		return ctx.SendMessage(RecallCommandType, content, true, sdk.SendMessageOptions{TriggerTurn: &trigger})
 	})
 }
 
@@ -347,7 +351,7 @@ func RegisterRecallTool(ext *sdk.Extension) {
 				return sdk.ToolResult{Content: "No session file available."}, nil
 			}
 			request := ParseToolRequest(NormalizeToolParams(params))
-			view := OpenRecallView(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx})
+			view := OpenRecallViewWithSkip(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx}, LoadSettingsDefault().SkipCustomTypes)
 			return sdk.ToolResult{Content: RunRecall(request, view, toolPagingHints)}, nil
 		},
 	})

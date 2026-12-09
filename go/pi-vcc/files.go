@@ -102,7 +102,7 @@ func ExtractFiles(blocks []NormalizedBlock, fileOps *FileOps) FileActivity {
 		}
 	}
 
-	for _, block := range blocks {
+	for _, block := range WithNestedCalls(blocks) {
 		if block.Kind != KindToolCall {
 			continue
 		}

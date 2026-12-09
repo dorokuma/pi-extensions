@@ -38,62 +38,6 @@ func transcript(turns int) []map[string]any {
 	return entries
 }
 
-// ── version gating ──────────────────────────────────────────────────────────
-
-func TestParseVersionCore(t *testing.T) {
-	tests := []struct {
-		in   string
-		want [3]int
-		ok   bool
-	}{
-		{"1.2.3", [3]int{1, 2, 3}, true},
-		{"v1.2.3", [3]int{1, 2, 3}, true},
-		{"1.2.3-beta.1", [3]int{1, 2, 3}, true},
-		{"1.2.3+build5", [3]int{1, 2, 3}, true},
-		{"1.2", [3]int{}, false},
-		{"", [3]int{}, false},
-		{"garbage", [3]int{}, false},
-		{"1.2.x", [3]int{}, false},
-		{"1.x.3", [3]int{}, false},
-	}
-	for _, test := range tests {
-		got, ok := parseVersionCore(test.in)
-		if ok != test.ok || got != test.want {
-			t.Fatalf("parseVersionCore(%q) = (%v, %v), want (%v, %v)", test.in, got, ok, test.want, test.ok)
-		}
-	}
-}
-
-func TestShouldScheduleAutoContinue(t *testing.T) {
-	older := jsNumberString(float64(PiSelfResumeVersion[0])) + "." +
-		jsNumberString(float64(PiSelfResumeVersion[1])) + ".0"
-	newer := jsNumberString(float64(PiSelfResumeVersion[0])) + "." +
-		jsNumberString(float64(PiSelfResumeVersion[1]+1)) + ".0"
-	exact := jsNumberString(float64(PiSelfResumeVersion[0])) + "." +
-		jsNumberString(float64(PiSelfResumeVersion[1])) + "." +
-		jsNumberString(float64(PiSelfResumeVersion[2]))
-
-	// Both keys must turn.
-	if !ShouldScheduleAutoContinue(true, older) {
-		t.Fatalf("an older pi with the setting on should continue (threshold %v, got %q)",
-			PiSelfResumeVersion, older)
-	}
-	if ShouldScheduleAutoContinue(false, older) {
-		t.Fatal("the setting being off must suppress the continue")
-	}
-	if ShouldScheduleAutoContinue(true, newer) {
-		t.Fatal("a newer pi must not schedule the fallback continue")
-	}
-	// An unreadable version fails safe.
-	if ShouldScheduleAutoContinue(true, "unknown") {
-		t.Fatal("an unparseable version must fail safe to no continue")
-	}
-	// The exact threshold version does not need the fallback.
-	if len(PiSelfResumeVersion) == 3 && ShouldScheduleAutoContinue(true, exact) {
-		t.Fatal("the threshold version itself must not schedule a continue")
-	}
-}
-
 // ── stats formatting ────────────────────────────────────────────────────────
 
 func TestFormatTokens(t *testing.T) {
@@ -672,6 +616,12 @@ func TestSummarizerInputMessage(t *testing.T) {
 	// The caller's map is not mutated: the flag lands on a copy.
 	if _, present := converted["injected"]; present {
 		t.Fatalf("the converted message was mutated: %#v", converted)
+	}
+	for _, role := range []string{"branchSummary", "compactionSummary"} {
+		gotRole := summarizerInputMessage(map[string]any{"role": role, "summary": "s"}, converted)
+		if gotRole["injected"] != true {
+			t.Fatalf("a %s message was not marked injected: %#v", role, gotRole)
+		}
 	}
 	if got := summarizerInputMessage(map[string]any{"role": "user", "content": "hi"}, converted); got["injected"] != nil {
 		t.Fatalf("an ordinary message was marked: %#v", got)
