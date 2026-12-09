@@ -69,6 +69,7 @@ func TestLocaleDictionariesAreValidPartialSets(t *testing.T) {
 		"preview.notes_edit_affordance", "notes.header", "notes.saved_label",
 		"notes.global_header", "editor.failed", "rpc.multi_instructions",
 		"rpc.custom_answer_title", "transcript.not_answered", "transcript.no_answer",
+		"status.blocked",
 	}
 	for _, key := range required {
 		if _, present := english[key]; !present {

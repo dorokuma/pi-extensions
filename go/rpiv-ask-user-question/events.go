@@ -1,6 +1,6 @@
 package rpivaskuserquestion
 
-// Ports events.ts (v2.15.0): the public `rpiv:*` event contract.
+// Ports events.ts (v2.15.0 + 2.16.0 herdr:blocked): the public `rpiv:*` event contract.
 //
 // STABILITY POLICY — channel names are immutable; payload changes are
 // append-only (listeners must tolerate unknown fields); breaking changes need a
@@ -13,6 +13,7 @@ const (
 	AskUserBlockedEvent      = "rpiv:ask-user:blocked"
 	AskUserAnswerEvent       = "rpiv:ask-user:answer"
 	AskUserAnswerResultEvent = "rpiv:ask-user:answer-result"
+	HerdrBlockedEvent        = "herdr:blocked"
 )
 
 // AskUserAnswerRejectCode explains why an answer was refused. Branch on this,
@@ -85,4 +86,10 @@ type AnswerResultEventPayload struct {
 	Reason     *string                  `json:"reason,omitempty"`
 	RequestID  *string                  `json:"requestId,omitempty"`
 	ToolCallID *string                  `json:"toolCallId,omitempty"`
+}
+
+// HerdrBlockedEventPayload is HERDR_BLOCKED_EVENT's payload (2.16.0).
+type HerdrBlockedEventPayload struct {
+	Active bool   `json:"active"`
+	Label  string `json:"label,omitempty"`
 }
