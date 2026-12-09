@@ -1,5 +1,5 @@
 {
-  "_comment": "联邦式 Pi 扩展注册表：共 22 条（hosted 5 + federated 2 + external 2 + native 13，其中 auto-continue-go 登记未部署）。install.sh 以此为唯一数据源驱动 --list/--all/--audit/级联。类别口径：hosted=本仓托管源、直接逐字节同步 TS；federated=源留宿主仓、本仓仅级联调用其 install.sh；external=带外托管（herdr/moshi-hook 外部工具生成）、只读巡检、绝不写；native=PiG 原生 Go 扩展（pig 直接加载 <destDir>/<name> 目录中的 go.mod，本仓源在 go/<name>；entryKind=go-module 无 destFile，install.sh 不做 TS 安装只读巡检）。原 TS 桥扩展已归档至 archive/（归档 tag 见仓内 tag 列表），不再属托管扩展。",
+  "_comment": "联邦式 Pi 扩展注册表：共 21 条（hosted 4 + federated 2 + external 2 + native 13，其中 auto-continue-go 登记未部署）。install.sh 以此为唯一数据源驱动 --list/--all/--audit/级联。类别口径：hosted=本仓托管源、直接逐字节同步 TS；federated=源留宿主仓、本仓仅级联调用其 install.sh；external=带外托管（herdr/moshi-hook 外部工具生成）、只读巡检、绝不写；native=PiG 原生 Go 扩展（pig 直接加载 <destDir>/<name> 目录中的 go.mod，本仓源在 go/<name>；entryKind=go-module 无 destFile，install.sh 不做 TS 安装只读巡检）。原 TS 桥扩展已归档至 archive/（归档 tag 见仓内 tag 列表），不再属托管扩展。",
   "schemaVersion": 1,
   "defaultDestDir": "/root/.pig/agent/extensions",
   "settingsJson": "/root/.pig/agent/settings.json",
@@ -48,21 +48,6 @@
       "authority": {
         "kind": "in-repo",
         "sourcePath": "/root/workspace/pi-extensions/extensions/jev-gate/src/jev-gate.ts",
-        "hostRepo": null,
-        "installScript": null,
-        "installDestEnv": null
-      }
-    },
-    {
-      "name": "exclude-tools-guard",
-      "category": "hosted",
-      "managed": "this-repo",
-      "destFile": "exclude-tools-guard.ts",
-      "targetPath": "/root/.pig/agent/extensions/exclude-tools-guard.ts",
-      "deployedAs": "exclude-tools-guard-go",
-      "authority": {
-        "kind": "in-repo",
-        "sourcePath": "/root/workspace/pi-extensions/extensions/exclude-tools-guard/src/exclude-tools-guard.ts",
         "hostRepo": null,
         "installScript": null,
         "installDestEnv": null
@@ -195,20 +180,20 @@
       "note": "PiG 原生 Go 扩展；federated codegraph-go（TS 桥）的原生 Go 实现。name 用 codegraph-go-ext 避免与 federated 条目重名，部署目录名为 codegraph-go"
     },
     {
-      "name": "exclude-tools-guard-go",
+      "name": "tool-guard",
       "category": "native",
       "managed": "pig-native",
       "entryKind": "go-module",
-      "destName": "exclude-tools-guard",
-      "targetPath": "/root/.pig/agent/extensions/exclude-tools-guard",
+      "destName": "tool-guard",
+      "targetPath": "/root/.pig/agent/extensions/tool-guard",
       "authority": {
         "kind": "in-repo",
-        "sourcePath": "/root/workspace/pi-extensions/go/exclude-tools-guard",
+        "sourcePath": "/root/workspace/pi-extensions/go/tool-guard",
         "hostRepo": null,
         "installScript": null,
         "installDestEnv": null
       },
-      "note": "PiG 原生 Go 扩展；hosted exclude-tools-guard（TS）的原生 Go 实现"
+      "note": "PiG 原生 Go 扩展；原 exclude-tools-guard 改名升级，职责已从工具隔离扩展为工具隔离 + bash 只读滥用守卫（拦截 pig 用 bash 做只读文件读取/文本搜索，引导读原生 read/grep/codemode）。hosted exclude-tools-guard（TS）条目已移除，避免 install.sh --all 把摘掉 bash/grep/find/ls 的旧 TS 装回"
     },
     {
       "name": "jev-gate-go",
