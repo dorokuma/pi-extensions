@@ -14,6 +14,40 @@ type RenderedEntry struct {
 	Role    string
 	Summary string
 	Files   []string
+	// Attached is true on an extension message shown under another entry's #N (#77).
+	Attached bool
+}
+
+// ExtensionMessage builds the message map form of a custom_message entry (#77).
+func ExtensionMessage(entry map[string]any) map[string]any {
+	return map[string]any{
+		"role":       "custom",
+		"customType": entry["customType"],
+		"content":    entry["content"],
+	}
+}
+
+// RenderExtensionMessage renders a custom_message under the #N of an adjacent
+// counted entry, or returns false if its text is empty (#77).
+func RenderExtensionMessage(entry map[string]any, index int, full bool) (RenderedEntry, bool) {
+	text := TextOf(entry["content"])
+	if jsTrimSpace(text) == "" {
+		return RenderedEntry{}, false
+	}
+	roleSuffix := "unknown"
+	if ct, ok := entry["customType"].(string); ok && ct != "" {
+		roleSuffix = ct
+	}
+	summary := text
+	if !full {
+		summary = Clip(text, 300)
+	}
+	return RenderedEntry{
+		Index:    index,
+		Role:     "ext:" + roleSuffix,
+		Summary:  summary,
+		Attached: true,
+	}, true
 }
 
 // toolCallParts is render-entries.ts toolCallParts(): every toolCall block of a

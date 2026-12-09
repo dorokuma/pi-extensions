@@ -364,20 +364,25 @@ type bm25Context struct {
 	matched [][]term
 }
 
-func buildBM25Context(docs []string, docLens []int, terms []term, checkBudget func() error) (*bm25Context, error) {
-	n := len(docs)
+func buildBM25Context(docs []string, docLens []int, inStats []bool, terms []term, checkBudget func() error) (*bm25Context, error) {
 	df := make(map[string]int, len(terms))
-	matched := make([][]term, n)
+	matched := make([][]term, len(docs))
+	n := 0
 	totalLen := 0
-	for i := 0; i < n; i++ {
+	for i := 0; i < len(docs); i++ {
 		if err := checkBudget(); err != nil {
 			return nil, err
 		}
-		totalLen += docLens[i]
+		if inStats[i] {
+			n++
+			totalLen += docLens[i]
+		}
 		here := make([]term, 0, len(terms))
 		for _, t := range terms {
 			if t.re.MatchString(docs[i]) {
-				df[t.text]++
+				if inStats[i] {
+					df[t.text]++
+				}
 				here = append(here, t)
 			}
 		}
@@ -682,10 +687,12 @@ func SearchEntriesDetailed(entries []RenderedEntry, messages []map[string]any, q
 
 	compiled := compileTerms(terms)
 	docLens := make([]int, len(docs))
+	inStats := make([]bool, len(entries))
 	for i, doc := range docs {
 		docLens[i] = wordCount(doc)
+		inStats[i] = !entries[i].Attached
 	}
-	ctx, err := buildBM25Context(docs, docLens, compiled, checkBudget)
+	ctx, err := buildBM25Context(docs, docLens, inStats, compiled, checkBudget)
 	if err != nil {
 		return SearchResult{}, err
 	}

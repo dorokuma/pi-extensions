@@ -28,20 +28,31 @@ const offPathNote = "Nothing on the current conversation path; showing edited or
 
 // RecallView is recall-run.ts RecallView: the session as one call sees it.
 type RecallView struct {
-	SessionFile  string
-	Scope        RecallScope
-	manager      LineageSessionManager
-	lineageIDs   map[string]bool
-	fullCache    *LoadedMessages
-	partialCache *LoadedMessages
-	wide         *RecallView
-	turn         map[int]bool
-	turnComputed bool
+	SessionFile     string
+	Scope           RecallScope
+	SkipCustomTypes []string
+	manager         LineageSessionManager
+	lineageIDs      map[string]bool
+	fullCache       *LoadedMessages
+	partialCache    *LoadedMessages
+	wide            *RecallView
+	turn            map[int]bool
+	turnComputed    bool
 }
 
-// OpenRecallView is recall-run.ts openRecallView().
+// OpenRecallView is recall-run.ts openRecallView() with no skipCustomTypes.
 func OpenRecallView(sessionFile string, scope RecallScope, manager LineageSessionManager) *RecallView {
-	view := &RecallView{SessionFile: sessionFile, Scope: scope, manager: manager}
+	return OpenRecallViewWithSkip(sessionFile, scope, manager, nil)
+}
+
+// OpenRecallViewWithSkip is recall-run.ts openRecallView(sessionFile, scope, sessionManager, skipCustomTypes) (#77).
+func OpenRecallViewWithSkip(sessionFile string, scope RecallScope, manager LineageSessionManager, skipCustomTypes []string) *RecallView {
+	view := &RecallView{
+		SessionFile:     sessionFile,
+		Scope:           scope,
+		SkipCustomTypes: skipCustomTypes,
+		manager:         manager,
+	}
 	if scope == ScopeLineage {
 		view.lineageIDs = GetActiveLineageEntryIDs(manager)
 	}
@@ -50,15 +61,16 @@ func OpenRecallView(sessionFile string, scope RecallScope, manager LineageSessio
 
 // Load is recall-run.ts RecallView.load(): the loaded (and cached) messages.
 func (v *RecallView) Load(full bool) *LoadedMessages {
+	extOpts := &ExtensionMessageOptions{SkipTypes: v.SkipCustomTypes}
 	if full {
 		if v.fullCache == nil {
-			loaded := LoadAllMessages(v.SessionFile, true, v.lineageIDs)
+			loaded := LoadAllMessagesWithOptions(v.SessionFile, true, v.lineageIDs, extOpts)
 			v.fullCache = &loaded
 		}
 		return v.fullCache
 	}
 	if v.partialCache == nil {
-		loaded := LoadAllMessages(v.SessionFile, false, v.lineageIDs)
+		loaded := LoadAllMessagesWithOptions(v.SessionFile, false, v.lineageIDs, extOpts)
 		v.partialCache = &loaded
 	}
 	return v.partialCache
@@ -70,7 +82,7 @@ func (v *RecallView) Widen() *RecallView {
 		return v
 	}
 	if v.wide == nil {
-		v.wide = OpenRecallView(v.SessionFile, ScopeAll, v.manager)
+		v.wide = OpenRecallViewWithSkip(v.SessionFile, ScopeAll, v.manager, v.SkipCustomTypes)
 	}
 	return v.wide
 }
@@ -303,7 +315,7 @@ func runExpand(indices []int, view *RecallView) string {
 		for _, pool := range pools {
 			loaded := pool.Load(true)
 			for pos, entry := range loaded.Rendered {
-				if entry.Index == index {
+				if entry.Index == index && !entry.Attached {
 					return located{entry: entry, raw: loaded.RawMessages[pos], v: pool, pos: pos}, true
 				}
 			}
@@ -346,15 +358,23 @@ func runExpand(indices []int, view *RecallView) string {
 	out := make([]SearchHit, 0, len(found))
 	for _, item := range found {
 		entry := item.hit.entry
+		loaded := item.hit.v.Load(true)
+		var underAfter []RenderedEntry
+		for j, m := range loaded.Rendered {
+			if !m.Attached || m.Index != entry.Index {
+				continue
+			}
+			if j < item.hit.pos {
+				out = append(out, SearchHit{RenderedEntry: m})
+			} else if j > item.hit.pos {
+				underAfter = append(underAfter, m)
+			}
+		}
 		out = append(out, SearchHit{RenderedEntry: entry})
 		ids := make(map[string]bool)
 		for _, id := range toolCallIDs(item.hit.raw) {
 			ids[id] = true
 		}
-		if len(ids) == 0 {
-			continue
-		}
-		loaded := item.hit.v.Load(true)
 		for j := item.hit.pos + 1; j < len(loaded.Rendered) && len(ids) > 0; j++ {
 			raw := loaded.RawMessages[j]
 			// A call's results come before the next assistant message; past it,
@@ -384,6 +404,9 @@ func runExpand(indices []int, view *RecallView) string {
 			clipped := res
 			clipped.Summary = summary
 			out = append(out, SearchHit{RenderedEntry: clipped})
+		}
+		for _, m := range underAfter {
+			out = append(out, SearchHit{RenderedEntry: m})
 		}
 	}
 
