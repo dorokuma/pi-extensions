@@ -1,6 +1,9 @@
 package pivcc
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // Ports src/core/recall-run.ts: the session view a recall call sees and the one
 // action it runs.
@@ -15,11 +18,9 @@ const (
 	// PairedResultChars is recall-run.ts PAIRED_RESULT_CHARS: the clip for a tool
 	// result shown alongside an expanded call.
 	PairedResultChars = 4000
-	// RecallOutputChars is recall-run.ts RECALL_OUTPUT_CHARS: the ceiling for one
-	// recall result, the 50 KB of Pi's read tool — one long entry (a base64
-	// image on one line) must not flood the context. A character is a UTF-16
-	// code unit, as String.prototype.length counts them.
-	RecallOutputChars = 50 * 1024
+	// RecallOutputBytes is recall-run.ts RECALL_OUTPUT_BYTES: the ceiling for one
+	// recall result in UTF-8 bytes, as Pi's read tool counts its 50 KB (#68).
+	RecallOutputBytes = 50 * 1024
 )
 
 // offPathNote is recall-run.ts OFF_PATH_NOTE.
@@ -174,23 +175,28 @@ func RunRecall(request RecallRequest, view *RecallView, hints RecallPagingHints)
 }
 
 // capOutput is recall-run.ts capOutput(): clip a recall result to
-// RecallOutputChars UTF-16 code units, moving the cut point one unit earlier
-// when it would split a surrogate pair, and saying so at both ends.
+// RecallOutputBytes UTF-8 bytes without splitting any multi-byte character (#68).
 func capOutput(text string) string {
-	if jsLen(text) <= RecallOutputChars {
+	totalBytes := len(text)
+	if totalBytes <= RecallOutputBytes {
 		return text
 	}
-	units := jsUnits(text)
-	end := RecallOutputChars
-	// Never split a surrogate pair.
-	if units[end-1] >= 0xD800 && units[end-1] <= 0xDBFF {
-		end--
+	written := 0
+	for written < totalBytes {
+		_, size := utf8.DecodeRuneInString(text[written:])
+		if size == 0 {
+			break
+		}
+		if written+size > RecallOutputBytes {
+			break
+		}
+		written += size
 	}
-	return "Warning: output clipped at " + jsNumberString(float64(end)) + " of " +
-		jsNumberString(float64(len(units))) + " chars (one recall result is capped at 50 KB). " +
+	return "Warning: output clipped at " + jsNumberString(float64(written)) + " of " +
+		jsNumberString(float64(totalBytes)) + " bytes (one recall result is capped at 50 KB). " +
 		"Ask for less at once: fewer expand indices, a narrower query, or a line range for file content " +
 		"('#N:path:offset:limit').\n\n" +
-		jsFromUnits(units[:end]) + "\n...[clipped at 50 KB]"
+		text[:written] + "\n...[clipped at 50 KB]"
 }
 
 func runAction(request RecallRequest, view *RecallView, hints RecallPagingHints) string {

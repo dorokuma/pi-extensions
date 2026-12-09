@@ -612,3 +612,18 @@ func TestExtractUserMessages_InjectedSurvivesNormalize(t *testing.T) {
 		t.Fatalf("the injected message is missing from the brief:\n%s", data.BriefTranscript)
 	}
 }
+
+// TestFilterNoise_PreservesUserSourceRef pins #69: cleaned user blocks keep
+// their global #N source index so [user] lines in the brief carry (#N).
+func TestFilterNoise_PreservesUserSourceRef(t *testing.T) {
+	blocks := FilterNoise(Normalize([]map[string]any{
+		{"role": "user", "content": "<system-reminder>noise</system-reminder>keep this request"},
+	}, []int{42}))
+	if len(blocks) != 1 || !blocks[0].HasSource || blocks[0].SourceIndex != 42 {
+		t.Fatalf("FilterNoise dropped user source ref: %#v", blocks)
+	}
+	brief := StringifyBrief(BuildBriefSections(blocks))
+	if !strings.Contains(brief, "keep this request (#42)") {
+		t.Fatalf("brief missing user (#42) ref:\n%s", brief)
+	}
+}
