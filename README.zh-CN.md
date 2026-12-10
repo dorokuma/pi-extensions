@@ -84,7 +84,7 @@ go -C go build -o bin/pi-ext-install ./cmd/pi-ext-install
 
 # 编译纯 Go Jev MCP 服务端（首次需先建立 staged PiG SDK 软链接）
 make -C go sdk-link
-go -C go/jev-gate/cmd/jev-mcp build -o ../../bin/jev-mcp-go .
+go -C go/jev-gate/cmd/jev-mcp build -o ../../../bin/jev-mcp-go .
 
 # 编译反例期望失败断言工具
 go -C go/verifier-expect-fail build -o ../bin/verifier-expect-fail .

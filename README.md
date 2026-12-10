@@ -84,7 +84,7 @@ go -C go build -o bin/pi-ext-install ./cmd/pi-ext-install
 
 # Build the pure-Go Jev MCP server (requires `make -C go sdk-link` once first)
 make -C go sdk-link
-go -C go/jev-gate/cmd/jev-mcp build -o ../../bin/jev-mcp-go .
+go -C go/jev-gate/cmd/jev-mcp build -o ../../../bin/jev-mcp-go .
 
 # Build the mechanical failure-assertion wrapper
 go -C go/verifier-expect-fail build -o ../bin/verifier-expect-fail .
