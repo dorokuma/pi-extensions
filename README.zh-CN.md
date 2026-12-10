@@ -25,23 +25,23 @@
 
 ## 快速开始
 
-运行 `install.sh` 需本机已安装 **Go 1.26+**（脚本在本地编译并运行 Go 安装器，不从 Release 下载预编译二进制）。首次克隆仓库尚未执行 `make -C go sdk-link`（或当前机器未安装 PiG）时，请在命令前加上 `GOWORK=off`（或先编译一次 `go/bin/pi-ext-install`）。默认目标目录为 `~/.pig/agent/extensions`，可通过 `--dest-dir <DIR>` 或 `PI_EXT_DEST_DIR` 指定其他目录：
+运行 `install.sh` 需要本机安装 **Go 1.26+**，脚本直接在本地从源码运行安装器，不从 Release 下载预编译二进制。脚本内部已自动附加 `GOWORK=off` 运行纯标准库安装器，新克隆仓库无需预先执行 `make -C go sdk-link` 即可直接使用。默认目标目录为 `~/.pig/agent/extensions`，可通过 `--dest-dir <DIR>` 或 `PI_EXT_DEST_DIR` 指定其他目录：
 
 ```bash
 # 列出全部 22 项注册扩展的类型与当前状态
-GOWORK=off bash install.sh --list
+bash install.sh --list
 
 # 只读巡检文件校验和、权限与未登记的多余文件
-GOWORK=off bash install.sh --audit
+bash install.sh --audit
 
 # 预览同步操作，不修改任何磁盘文件
-GOWORK=off bash install.sh --dry-run --all
+bash install.sh --dry-run --all
 
 # 将 TypeScript 扩展同步到独立暂存目录
-GOWORK=off bash install.sh --dest-dir /tmp/pi-ext-staging --all
+bash install.sh --dest-dir /tmp/pi-ext-staging --all
 
 # 在已安装 Node.js 的机器上单独安装指定 TypeScript 扩展
-GOWORK=off bash install.sh magpie-image
+bash install.sh magpie-image
 ```
 
 ### 多环境共存保护

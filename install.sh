@@ -18,12 +18,12 @@ fi
 
 if [ -d "$REPO_ROOT/go/cmd/pi-ext-install" ] && command -v go >/dev/null 2>&1; then
   cd "$REPO_ROOT/go"
-  exec go run ./cmd/pi-ext-install "$@"
+  exec env GOWORK=off go run ./cmd/pi-ext-install "$@"
 fi
 
 if command -v pi-ext-install >/dev/null 2>&1; then
   exec pi-ext-install "$@"
 fi
 
-echo "install.sh FAILED: pi-ext-install binary not found and go toolchain unavailable (build with: go -C go build -o bin/pi-ext-install ./cmd/pi-ext-install)" >&2
+echo "install.sh FAILED: pi-ext-install binary not found and go toolchain unavailable (build with: GOWORK=off go -C go build -o bin/pi-ext-install ./cmd/pi-ext-install)" >&2
 exit 1
