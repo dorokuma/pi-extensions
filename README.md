@@ -25,23 +25,23 @@
 
 ## Quick Start
 
-`install.sh` requires **Go 1.26+** installed locally because it builds or runs the Go installer from source rather than downloading prebuilt release binaries. On a fresh clone before `make -C go sdk-link` has been run (or on a host without PiG installed), prefix commands with `GOWORK=off` (or build `go/bin/pi-ext-install` once first). By default, `install.sh` targets `~/.pig/agent/extensions` (overridable via `--dest-dir <DIR>` or `PI_EXT_DEST_DIR`):
+`install.sh` requires **Go 1.26+** locally because it runs the installer from source rather than downloading release binaries. It sets `GOWORK=off` automatically for the pure standard-library installer, so fresh clones work without running `make -C go sdk-link` first. The default target directory is `~/.pig/agent/extensions`, overridable via `--dest-dir <DIR>` or `PI_EXT_DEST_DIR`:
 
 ```bash
 # List all 22 registered extensions and their live status
-GOWORK=off bash install.sh --list
+bash install.sh --list
 
 # Run a read-only audit of checksums, permissions, and unregistered files
-GOWORK=off bash install.sh --audit
+bash install.sh --audit
 
 # Preview sync actions without modifying any files
-GOWORK=off bash install.sh --dry-run --all
+bash install.sh --dry-run --all
 
 # Stage TypeScript extensions into a separate directory
-GOWORK=off bash install.sh --dest-dir /tmp/pi-ext-staging --all
+bash install.sh --dest-dir /tmp/pi-ext-staging --all
 
 # Install a single hosted TypeScript extension on a Node-enabled host
-GOWORK=off bash install.sh magpie-image
+bash install.sh magpie-image
 ```
 
 ### Safe Coexistence Rules

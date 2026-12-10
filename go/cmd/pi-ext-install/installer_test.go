@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -641,4 +643,111 @@ func parseMakefileRetiredComponents(t *testing.T, makefilePath string) map[strin
 		t.Fatalf("RETIRED_COMPONENTS not found in %s", makefilePath)
 	}
 	return retired
+}
+
+func TestInstallShFreshCloneWithoutPigsdk(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skipf("bash unavailable: %v", err)
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skipf("go toolchain unavailable: %v", err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	repoRoot := filepath.Clean(filepath.Join(wd, "..", "..", ".."))
+	if !isRegularNoFollow(filepath.Join(repoRoot, "install.sh")) {
+		t.Fatalf("could not locate install.sh under %s", repoRoot)
+	}
+
+	tmp := t.TempDir()
+	cloneRoot := filepath.Join(tmp, "clone")
+	copyRepoFile := func(rel string) {
+		data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		writeTestFile(t, filepath.Join(cloneRoot, rel), string(data))
+	}
+	copyRepoFile("install.sh")
+	copyRepoFile(filepath.Join("federated", "registry.json"))
+	copyRepoFile(filepath.Join("go", "go.mod"))
+	copyRepoFile(filepath.Join("go", "go.work"))
+
+	cmdFiles, err := filepath.Glob(filepath.Join(repoRoot, "go", "cmd", "pi-ext-install", "*.go"))
+	if err != nil || len(cmdFiles) == 0 {
+		t.Fatalf("glob cmd/pi-ext-install/*.go: %v", err)
+	}
+	for _, f := range cmdFiles {
+		if !strings.HasSuffix(f, "_test.go") {
+			copyRepoFile(filepath.Join("go", "cmd", "pi-ext-install", filepath.Base(f)))
+		}
+	}
+	trySymlinkOrSkip(t, filepath.Join(repoRoot, "extensions"), filepath.Join(cloneRoot, "extensions"))
+	goEntries, err := os.ReadDir(filepath.Join(repoRoot, "go"))
+	if err != nil {
+		t.Fatalf("readdir go: %v", err)
+	}
+	for _, ent := range goEntries {
+		switch ent.Name() {
+		case "pigsdk", "bin", "cmd", "go.mod", "go.work":
+			continue
+		}
+		if ent.IsDir() {
+			trySymlinkOrSkip(t, filepath.Join(repoRoot, "go", ent.Name()), filepath.Join(cloneRoot, "go", ent.Name()))
+		}
+	}
+
+	var pathDirs []string
+	for i, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		if !pathExistsOrSymlink(filepath.Join(dir, "pi-ext-install")) {
+			pathDirs = append(pathDirs, dir)
+			continue
+		}
+		filteredDir := filepath.Join(tmp, fmt.Sprintf("path-%d", i))
+		if err := os.MkdirAll(filteredDir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filteredDir, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ent.Name() != "pi-ext-install" {
+				trySymlinkOrSkip(t, filepath.Join(dir, ent.Name()), filepath.Join(filteredDir, ent.Name()))
+			}
+		}
+		pathDirs = append(pathDirs, filteredDir)
+	}
+
+	var cleanEnv []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GOWORK=") ||
+			strings.HasPrefix(kv, "PI_EXT_INSTALL_BIN=") ||
+			strings.HasPrefix(kv, "PI_EXT_REPO_ROOT=") ||
+			strings.HasPrefix(kv, "PI_EXT_DEST_DIR=") ||
+			strings.HasPrefix(kv, "PATH=") {
+			continue
+		}
+		cleanEnv = append(cleanEnv, kv)
+	}
+	cleanEnv = append(cleanEnv,
+		"PATH="+strings.Join(pathDirs, string(os.PathListSeparator)),
+		"PI_EXT_DEST_DIR="+filepath.Join(tmp, "dest"),
+	)
+
+	cmd := exec.Command("bash", "install.sh", "--list")
+	cmd.Dir = cloneRoot
+	cmd.Env = cleanEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fresh-clone bash install.sh --list failed (%v):\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "federated pi-extensions registry:") || !strings.Contains(string(out), "auto-continue") {
+		t.Fatalf("unexpected install.sh --list output:\n%s", out)
+	}
 }
