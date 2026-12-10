@@ -22,5 +22,6 @@ use (
 	./pi-vcc
 	./pigsdk
 	./rpiv-ask-user-question
+	./tool-loop-guard
 	./verifier-expect-fail
 )
