@@ -69,7 +69,7 @@ bash install.sh magpie-image
 | [`go/tool-guard`](go/tool-guard) | 在子代理会话中自动屏蔽主代理专属工具（`jev_check`、`ask_user_question`），同时保留常规文件查找与命令行工具 |
 | [`go/jev-gate`](go/jev-gate) | 通过本地 `magpie-jev` 服务提供 `jev_check` 快速分类检查，覆盖契约核对、质量扫描、回执分拣、分歧判别与源码核查 5 类任务 |
 | [`go/codegraph-go`](go/codegraph-go) | 按需连接本地 [`codegraph-go`](https://github.com/dorokuma/codegraph-go) 服务，在会话中查询函数定义、调用链与修改影响面 |
-| [`go/pi-vcc`](go/pi-vcc) | 将超长历史对话压缩为带 `#N` 编号的精简摘要，并提供 `recall` 工具与 `/vcc-recall` 命令随时找回早期对话细节 |
+| [`go/pi-vcc`](go/pi-vcc) | 将超长历史对话压缩为带 `#N` 编号的精简摘要（`/pi-vcc`），并提供 `vcc_recall` 工具与 `/pi-vcc-recall` 命令随时找回早期对话细节 |
 | [`go/pi-my-compact-ui`](go/pi-my-compact-ui) | 将连续的工具调用合并为紧凑视图，折叠冗长的思考过程，让终端界面更清爽 |
 | [`go/rpiv-ask-user-question`](go/rpiv-ask-user-question) | 在终端弹出交互式多选题面板（`ask_user_question`），支持多选、Markdown 双栏预览、调用外部编辑器输入与 9 种语言 |
 | [`go/pi-emphasis`](go/pi-emphasis) | 跟随终端当前配色主题，自动调整 Markdown 重点文字的高亮颜色 |

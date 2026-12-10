@@ -69,7 +69,7 @@ bash install.sh magpie-image
 | [`go/tool-guard`](go/tool-guard) | Hides orchestrator-only tools (`jev_check`, `ask_user_question`) inside subagent sessions while keeping standard file and shell tools enabled |
 | [`go/jev-gate`](go/jev-gate) | Runs fast pre-call local classification checks (`jev_check`) via the `magpie-jev` gateway across 5 review tasks (`contract_lint`, `gate_scan`, `return_triage`, `disagreement`, `source_audit`) |
 | [`go/codegraph-go`](go/codegraph-go) | Connects PiG sessions on demand to a local [`codegraph-go`](https://github.com/dorokuma/codegraph-go) server for symbol and call-graph queries |
-| [`go/pi-vcc`](go/pi-vcc) | Compacts long conversation history into numbered `#N` summaries and provides `recall` / `/vcc-recall` to search or expand earlier turns |
+| [`go/pi-vcc`](go/pi-vcc) | Compacts long conversation history into numbered `#N` summaries (`/pi-vcc`) and provides the `vcc_recall` tool and `/pi-vcc-recall` command to search or expand earlier turns |
 | [`go/pi-my-compact-ui`](go/pi-my-compact-ui) | Groups consecutive tool calls into a compact TUI layout and folds verbose thinking blocks |
 | [`go/rpiv-ask-user-question`](go/rpiv-ask-user-question) | Opens an interactive TUI multiple-choice prompt (`ask_user_question`) with multi-select, Markdown preview, external editor input, and 9 locales |
 | [`go/pi-emphasis`](go/pi-emphasis) | Adapts Markdown emphasis styling automatically to the active TUI color theme |
