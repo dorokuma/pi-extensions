@@ -403,7 +403,7 @@ func TestLazySchemaNotWrittenWithoutToolsList(t *testing.T) {
 	}
 	// The production constants stay what they are (main() cannot have drifted
 	// into asserting a stub); the helper alone redirected them.
-	if len(jevSchemaDirs) != 2 || !strings.HasSuffix(jevSchemaDirs[0], "antigravity-cli/mcp/jev") {
+	if len(jevSchemaDirs) < 1 || len(jevSchemaDirs) > 2 || !strings.HasSuffix(filepath.ToSlash(jevSchemaDirs[0]), ".gemini/antigravity-cli/mcp/jev") {
 		t.Fatalf("jevSchemaDirs = %v, want the production mcp/jev dirs", jevSchemaDirs)
 	}
 	// The injected dir itself stays empty too: the real startup path wrote
@@ -1239,5 +1239,31 @@ func TestUnwrapToolArgumentsDepthCap(t *testing.T) {
 	}
 	if got, err := unwrapToolArguments(in); err == "" || got != nil {
 		t.Fatalf("expected depth-cap error, got %v err %q", got, err)
+	}
+}
+
+func TestJevSchemaDirsForHome(t *testing.T) {
+	if dirs := jevSchemaDirsForHome(""); dirs != nil {
+		t.Fatalf("empty home = %v, want nil", dirs)
+	}
+	if dirs := jevSchemaDirsForHome("relative/home"); dirs != nil {
+		t.Fatalf("relative home = %v, want nil", dirs)
+	}
+
+	aliceHome := t.TempDir()
+	gotPlain := jevSchemaDirsForHome(aliceHome)
+	wantPrimary := filepath.Join(aliceHome, ".gemini", "antigravity-cli", "mcp", "jev")
+	if len(gotPlain) != 1 || gotPlain[0] != wantPrimary {
+		t.Fatalf("without .agy-pro-home: got %v, want [%s]", gotPlain, wantPrimary)
+	}
+
+	agyProDir := filepath.Join(aliceHome, ".agy-pro-home")
+	if err := os.MkdirAll(agyProDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gotPro := jevSchemaDirsForHome(aliceHome)
+	wantSecondary := filepath.Join(agyProDir, ".gemini", "antigravity-cli", "mcp", "jev")
+	if len(gotPro) != 2 || gotPro[0] != wantPrimary || gotPro[1] != wantSecondary {
+		t.Fatalf("with .agy-pro-home: got %v, want [%s %s]", gotPro, wantPrimary, wantSecondary)
 	}
 }

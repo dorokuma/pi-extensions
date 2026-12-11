@@ -79,3 +79,31 @@ func TestExecuteDeliverReportStubBinary(t *testing.T) {
 		t.Fatalf("unexpected stub capture: %q", string(got))
 	}
 }
+
+func TestBuildDispatchReportBinsOrderAndDedup(t *testing.T) {
+	got := buildDispatchReportBins(
+		func() (string, error) { return "/home/alice", nil },
+		func(string) (string, error) { return "/opt/custom/dispatch-report", nil },
+	)
+	want := []string{
+		"/usr/local/bin/dispatch-report",
+		"/home/alice/.local/bin/dispatch-report",
+		"/opt/custom/dispatch-report",
+		"/root/.local/bin/dispatch-report",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("non-root bins = %v, want %v", got, want)
+	}
+
+	gotDedup := buildDispatchReportBins(
+		func() (string, error) { return "/root", nil },
+		func(string) (string, error) { return "/usr/local/bin/dispatch-report", nil },
+	)
+	wantDedup := []string{
+		"/usr/local/bin/dispatch-report",
+		"/root/.local/bin/dispatch-report",
+	}
+	if strings.Join(gotDedup, "|") != strings.Join(wantDedup, "|") {
+		t.Fatalf("dedup bins = %v, want %v", gotDedup, wantDedup)
+	}
+}

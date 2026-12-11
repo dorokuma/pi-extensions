@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -25,12 +26,41 @@ var (
 	reportAddrRe = regexp.MustCompile(`^t[0-9a-z]+$`)
 
 	dispatchReportBins = func() []string {
-		return []string{
-			"/usr/local/bin/dispatch-report",
-			"/root/.local/bin/dispatch-report",
-		}
+		return buildDispatchReportBins(os.UserHomeDir, exec.LookPath)
 	}
 )
+
+func buildDispatchReportBins(userHome func() (string, error), lookPath func(string) (string, error)) []string {
+	seen := make(map[string]bool, 4)
+	bins := make([]string, 0, 4)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		cleaned := filepath.Clean(p)
+		if !seen[cleaned] {
+			seen[cleaned] = true
+			bins = append(bins, cleaned)
+		}
+	}
+
+	add("/usr/local/bin/dispatch-report")
+	if userHome != nil {
+		if home, err := userHome(); err == nil && strings.TrimSpace(home) != "" && filepath.IsAbs(home) {
+			add(filepath.Join(home, ".local", "bin", "dispatch-report"))
+		}
+	}
+	if lookPath != nil {
+		if lp, err := lookPath("dispatch-report"); err == nil && strings.TrimSpace(lp) != "" {
+			if abs, err := filepath.Abs(lp); err == nil {
+				add(abs)
+			}
+		}
+	}
+	add("/root/.local/bin/dispatch-report")
+	return bins
+}
 
 type contentBlock struct {
 	Type string `json:"type"`

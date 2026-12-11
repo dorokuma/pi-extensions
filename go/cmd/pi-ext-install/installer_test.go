@@ -527,7 +527,15 @@ func TestRealRegistryInvariants(t *testing.T) {
 		t.Fatalf("could not locate repository root containing federated/registry.json from %s", wd)
 	}
 
-	reg, err := loadRegistry(filepath.Join(repoRoot, "federated", "registry.json"))
+	regPath := filepath.Join(repoRoot, "federated", "registry.json")
+	regRaw, err := os.ReadFile(regPath)
+	if err != nil {
+		t.Fatalf("read real registry: %v", err)
+	}
+	if strings.Contains(string(regRaw), "/root/") {
+		t.Fatalf("federated/registry.json still contains hardcoded /root/ path")
+	}
+	reg, err := loadRegistry(regPath)
 	if err != nil {
 		t.Fatalf("load real registry: %v", err)
 	}
@@ -749,5 +757,130 @@ func TestInstallShFreshCloneWithoutPigsdk(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "federated pi-extensions registry:") || !strings.Contains(string(out), "auto-continue") {
 		t.Fatalf("unexpected install.sh --list output:\n%s", out)
+	}
+}
+
+func TestNonRootHomeAndWorkspacePathResolution(t *testing.T) {
+	base := t.TempDir()
+	aliceHome := filepath.Join(base, "home", "alice")
+	aliceWS := filepath.Join(aliceHome, "src")
+	repoRoot := filepath.Join(aliceWS, "pi-extensions")
+	siblingScript := filepath.Join(aliceWS, "codegraph-go", "integrations", "pi", "install.sh")
+	hostedRel := "extensions/auto-continue/src/auto-continue.ts"
+	hostedFile := filepath.Join(repoRoot, filepath.FromSlash(hostedRel))
+	fedRel := "../codegraph-go/integrations/pi/install.sh"
+	legacySibling := "/root/workspace/pi-cache-stats/integrations/pi/install.sh"
+
+	siblingCacheScript := filepath.Join(aliceWS, "pi-cache-stats", "integrations", "pi", "install.sh")
+	writeTestFile(t, hostedFile, "export default function ac() {}\n")
+	writeTestFile(t, siblingScript, "#!/usr/bin/env bash\necho ok\n")
+	writeTestFile(t, siblingCacheScript, "#!/usr/bin/env bash\necho ok\n")
+
+	reg := Registry{
+		SchemaVersion:  1,
+		DefaultDestDir: "~/.pig/agent/extensions",
+		SettingsJSON:   "~/.pig/agent/settings.json",
+		NeverWrite:     []string{"herdr-agent-state.ts"},
+		Extensions: []Extension{
+			{
+				Name:       "auto-continue",
+				Category:   "hosted",
+				DestFile:   "auto-continue.ts",
+				TargetPath: "~/.pig/agent/extensions/auto-continue.ts",
+				Authority:  Authority{Kind: "in-repo", SourcePath: &hostedRel},
+			},
+			{
+				Name:       "codegraph-go",
+				Category:   "federated",
+				DestFile:   "codegraph-go.ts",
+				TargetPath: "~/.pig/agent/extensions/codegraph-go.ts",
+				Authority: Authority{
+					Kind:           "host-repo-cascade",
+					InstallScript:  &fedRel,
+					InstallDestEnv: strPtr("PI_EXT_DEST"),
+				},
+			},
+			{
+				Name:       "pi-cache-stats",
+				Category:   "federated",
+				DestFile:   "cache-stats.ts",
+				TargetPath: "~/.pig/agent/extensions/cache-stats.ts",
+				Authority: Authority{
+					Kind:           "host-repo-cascade",
+					InstallScript:  &legacySibling,
+					InstallDestEnv: strPtr("PI_EXT_DEST"),
+				},
+			},
+		},
+	}
+	data, err := json.MarshalIndent(reg, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(repoRoot, "federated", "registry.json"), string(data))
+
+	env := map[string]string{
+		"HOME":                     aliceHome,
+		"PI_EXT_TEST_PATH_NO_NODE": "1",
+	}
+
+	rcList, outList, errList := runApp(t, repoRoot, env, nil, "--list")
+	if rcList != 0 || strings.Contains(outList+errList, "/root/") {
+		t.Fatalf("non-root --list leaked /root/ or failed (rc=%d):\nout=%s\nerr=%s", rcList, outList, errList)
+	}
+	if !strings.Contains(outList, filepath.Join(aliceHome, ".pig", "agent", "extensions")) {
+		t.Fatalf("expected alice dest-dir in --list, got:\n%s", outList)
+	}
+
+	rcAudit, outAudit, errAudit := runApp(t, repoRoot, env, nil, "--audit")
+	if rcAudit != 0 || strings.Contains(outAudit+errAudit, "/root/") {
+		t.Fatalf("non-root --audit leaked /root/ or failed (rc=%d):\nout=%s\nerr=%s", rcAudit, outAudit, errAudit)
+	}
+	if !strings.Contains(outAudit, "present ("+siblingScript+")") {
+		t.Fatalf("expected sibling script resolved to %s, got:\n%s", siblingScript, outAudit)
+	}
+
+	// Verify ~/.pig/agent/extensions defaultDestDir expansion protects alice's dest-dir under zero-node.
+	aliceDest := filepath.Join(aliceHome, ".pig", "agent", "extensions")
+	rcZero, _, errZero := runApp(t, repoRoot, env, nil, "--dest-dir", aliceDest+"/", "auto-continue")
+	if rcZero != 1 || !strings.Contains(errZero, "refusing to install TypeScript extension") {
+		t.Fatalf("expected ~/ defaultDestDir anchor to protect alice dest-dir: rc=%d err=%s", rcZero, errZero)
+	}
+
+	// Verify .wt/<repo>/<slug> worktree layout prioritizes aliceWS over any same-named
+	// branch directory under .wt/<repo>/, works across symlinks into .wt, and handles --repo-root . / PI_EXT_REPO_ROOT=.
+	wtRepo := filepath.Join(aliceWS, ".wt", "pi-extensions", "fix-non-root")
+	decoyBranchScript := filepath.Join(aliceWS, ".wt", "pi-extensions", "codegraph-go", "integrations", "pi", "install.sh")
+	writeTestFile(t, decoyBranchScript, "#!/usr/bin/env bash\necho decoy\n")
+	writeTestFile(t, filepath.Join(wtRepo, filepath.FromSlash(hostedRel)), "export default function ac() {}\n")
+	writeTestFile(t, filepath.Join(wtRepo, "federated", "registry.json"), string(data))
+
+	if got := resolveWorkspacePath(fedRel, wtRepo); got != siblingScript {
+		t.Fatalf("worktree resolveWorkspacePath = %q, want %q (must not be hijacked by %q)", got, siblingScript, decoyBranchScript)
+	}
+	wtLink := filepath.Join(base, "wt-link")
+	trySymlinkOrSkip(t, wtRepo, wtLink)
+	if got := resolveWorkspacePath(fedRel, wtLink); got != siblingScript {
+		t.Fatalf("symlinked worktree resolveWorkspacePath = %q, want %q", got, siblingScript)
+	}
+
+	// External symlink pointing to a normal <ws>/<repo> checkout must resolve sibling repos
+	// against the real enclosing workspace (rp1 = aliceWS), never the symlink's lexical parent.
+	checkoutLink := filepath.Join(base, "pi-link")
+	decoyParentScript := filepath.Join(base, "codegraph-go", "integrations", "pi", "install.sh")
+	writeTestFile(t, decoyParentScript, "#!/usr/bin/env bash\necho wrong-parent\n")
+	trySymlinkOrSkip(t, repoRoot, checkoutLink)
+	if got := resolveWorkspacePath(fedRel, checkoutLink); got != siblingScript {
+		t.Fatalf("symlinked checkout resolveWorkspacePath = %q, want %q (got lexical parent %q)", got, siblingScript, decoyParentScript)
+	}
+
+	t.Chdir(wtRepo)
+	rcDot, outDot, errDot := runApp(t, "", map[string]string{
+		"HOME":                     aliceHome,
+		"PI_EXT_REPO_ROOT":         ".",
+		"PI_EXT_TEST_PATH_NO_NODE": "1",
+	}, nil, "--repo-root", ".", "--audit")
+	if rcDot != 0 || strings.Contains(outDot+errDot, "/root/") || !strings.Contains(outDot, "present ("+siblingScript+")") {
+		t.Fatalf("--repo-root . inside .wt worktree failed (rc=%d):\nout=%s\nerr=%s", rcDot, outDot, errDot)
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -159,10 +160,36 @@ func jevLazySchemaJSON() string {
 	return string(raw)
 }
 
-var jevSchemaDirs = []string{
-	"/root/.gemini/antigravity-cli/mcp/jev",
-	"/root/.agy-pro-home/.gemini/antigravity-cli/mcp/jev",
+func resolveCurrentUserHome() string {
+	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" && filepath.IsAbs(h) {
+		return filepath.Clean(h)
+	}
+	if u, err := user.Current(); err == nil && u != nil && strings.TrimSpace(u.HomeDir) != "" && filepath.IsAbs(u.HomeDir) {
+		return filepath.Clean(u.HomeDir)
+	}
+	return ""
 }
+
+// jevSchemaDirsForHome computes the agy lazy-schema directories under home.
+// Always includes <home>/.gemini/antigravity-cli/mcp/jev, and appends
+// <home>/.agy-pro-home/.gemini/antigravity-cli/mcp/jev only when
+// <home>/.agy-pro-home already exists as a directory.
+func jevSchemaDirsForHome(home string) []string {
+	trimmed := strings.TrimSpace(home)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
+		return nil
+	}
+	cleaned := filepath.Clean(trimmed)
+	dirs := []string{
+		filepath.Join(cleaned, ".gemini", "antigravity-cli", "mcp", "jev"),
+	}
+	if info, err := os.Stat(filepath.Join(cleaned, ".agy-pro-home")); err == nil && info.IsDir() {
+		dirs = append(dirs, filepath.Join(cleaned, ".agy-pro-home", ".gemini", "antigravity-cli", "mcp", "jev"))
+	}
+	return dirs
+}
+
+var jevSchemaDirs = jevSchemaDirsForHome(resolveCurrentUserHome())
 
 // ensureLazySchemaFiles writes jev_check.json + instructions.md when missing or
 // stale (TS: ensureLazySchemaFiles). Every write is atomic (same-directory
@@ -171,8 +198,8 @@ var jevSchemaDirs = []string{
 func ensureLazySchemaFiles() {
 	schemaJSON := jevLazySchemaJSON()
 	for _, dir := range jevSchemaDirs {
-		_ = writeFileAtomic(dir+"/jev_check.json", []byte(schemaJSON), 0o644)
-		_ = writeFileAtomic(dir+"/instructions.md", []byte(jevInstructions), 0o644)
+		_ = writeFileAtomic(filepath.Join(dir, "jev_check.json"), []byte(schemaJSON), 0o644)
+		_ = writeFileAtomic(filepath.Join(dir, "instructions.md"), []byte(jevInstructions), 0o644)
 	}
 }
 

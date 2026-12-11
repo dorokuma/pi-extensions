@@ -2,6 +2,7 @@ package herdsman
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -69,17 +70,23 @@ const (
 	LogError HerdsmanPiLogLevel = "error"
 )
 
+func fallbackUserHomeDir() string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return home
+	}
+	if u, err := user.Current(); err == nil && u != nil && u.HomeDir != "" {
+		return u.HomeDir
+	}
+	return os.TempDir()
+}
+
 // herdmanHome mirrors the TS `defaultHerdsmanHome` used by the logger: an
 // absolute HERDSMAN_HOME wins, otherwise `~/.herdsman`.
 func herdsmanHome() string {
 	if configured := strings.TrimSpace(os.Getenv("HERDSMAN_HOME")); configured != "" && filepath.IsAbs(configured) {
 		return configured
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = "/root"
-	}
-	return filepath.Join(home, ".herdsman")
+	return filepath.Join(fallbackUserHomeDir(), ".herdsman")
 }
 
 // LogHerdsmanPi mirrors the TS `logHerdsmanPi`: append one line to

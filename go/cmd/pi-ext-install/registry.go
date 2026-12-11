@@ -56,26 +56,120 @@ func (a Authority) sourcePath() string {
 	return *a.SourcePath
 }
 
-const legacyRepoRoot = "/root/workspace/pi-extensions/"
+const (
+	legacyWorkspacePrefix = "/root/workspace/"
+	legacyRepoRoot        = "/root/workspace/pi-extensions/"
+)
 
-// resolveSourcePath maps legacy hardcoded /root/workspace/pi-extensions/ paths
-// to repoRoot when running from any other checkout location.
-func resolveSourcePath(raw, repoRoot string) string {
+// expandHome expands a leading "~" or "~/" against home. Returns "" when raw
+// requires home expansion (~ or ~/) and home is empty so callers never treat
+// literal "~" as a relative directory under cwd.
+func expandHome(raw, home string) string {
+	if raw == "" {
+		return ""
+	}
+	home = strings.TrimSpace(home)
+	if raw == "~" {
+		if home == "" {
+			return ""
+		}
+		return filepath.Clean(home)
+	}
+	if strings.HasPrefix(raw, "~/") {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(home, filepath.FromSlash(strings.TrimPrefix(raw, "~/")))
+	}
+	return raw
+}
+
+// workspaceRootOf derives the parent workspace directory holding sibling repos
+// (recognizing both standard <ws>/<repo> checkouts and <ws>/.wt/<repo>/<slug>
+// worktrees, resolving symlinks on clean first and falling back to lexical
+// traversal only when clean does not exist on disk).
+func workspaceRootOf(repoRoot string) string {
+	clean := filepath.Clean(repoRoot)
+	if clean != "" && !isAbsPath(clean) {
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+	}
+	if realClean, err := filepath.EvalSymlinks(clean); err == nil {
+		rp1 := filepath.Dir(realClean)
+		rp2 := filepath.Dir(rp1)
+		if filepath.Base(rp2) == ".wt" {
+			return filepath.Dir(rp2)
+		}
+		return rp1
+	}
+	p1 := filepath.Dir(clean)
+	p2 := filepath.Dir(p1)
+	if filepath.Base(p2) == ".wt" {
+		return filepath.Dir(p2)
+	}
+	return p1
+}
+
+// resolveWorkspacePath resolves portable repo-relative paths, "../<sibling>/..."
+// workspace-relative paths, and legacy "/root/workspace/..." paths against
+// repoRoot and its enclosing workspace directory.
+func resolveWorkspacePath(raw, repoRoot string) string {
 	if raw == "" || repoRoot == "" {
 		return raw
 	}
-	if !strings.HasPrefix(raw, legacyRepoRoot) {
+	repoClean := filepath.Clean(repoRoot)
+	if !isAbsPath(repoClean) {
+		if abs, err := filepath.Abs(repoClean); err == nil {
+			repoClean = abs
+		}
+	}
+	wsRoot := workspaceRootOf(repoClean)
+
+	if !isAbsPath(raw) {
+		if raw == ".." || strings.HasPrefix(raw, "../") {
+			trimmed := strings.TrimPrefix(strings.TrimPrefix(raw, ".."), "/")
+			wsCand := filepath.Clean(filepath.Join(wsRoot, filepath.FromSlash(trimmed)))
+			if wsRoot != filepath.Dir(repoClean) {
+				// Inside a .wt/<repo>/<slug> worktree, always prioritize the
+				// enclosing workspace root so a branch directory under .wt/<repo>/
+				// with the same name as a sibling repo can never hijack ../<sibling>.
+				return wsCand
+			}
+			direct := filepath.Clean(filepath.Join(repoClean, filepath.FromSlash(raw)))
+			if pathExistsOrSymlink(direct) {
+				return direct
+			}
+			return wsCand
+		}
+		return filepath.Clean(filepath.Join(repoClean, filepath.FromSlash(raw)))
+	}
+
+	if strings.HasPrefix(raw, legacyRepoRoot) {
+		rel := filepath.FromSlash(strings.TrimPrefix(raw, legacyRepoRoot))
+		cand := filepath.Join(repoClean, rel)
+		if pathExistsOrSymlink(cand) || !pathExistsOrSymlink(raw) {
+			return cand
+		}
 		return raw
 	}
-	if _, err := os.Stat(raw); err == nil {
+
+	if strings.HasPrefix(raw, legacyWorkspacePrefix) {
+		rel := filepath.FromSlash(strings.TrimPrefix(raw, legacyWorkspacePrefix))
+		cand := filepath.Join(wsRoot, rel)
+		if pathExistsOrSymlink(cand) || !pathExistsOrSymlink(raw) {
+			return cand
+		}
 		return raw
 	}
-	rel := filepath.FromSlash(strings.TrimPrefix(raw, legacyRepoRoot))
-	cand := filepath.Join(repoRoot, rel)
-	if _, err := os.Stat(cand); err == nil {
-		return cand
-	}
+
 	return raw
+}
+
+// resolveSourcePath preserves the existing helper entry point as an alias of
+// resolveWorkspacePath.
+func resolveSourcePath(raw, repoRoot string) string {
+	return resolveWorkspacePath(raw, repoRoot)
 }
 
 func (a Authority) installScript() string {

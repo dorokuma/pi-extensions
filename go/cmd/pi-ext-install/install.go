@@ -213,7 +213,7 @@ func (a *app) installHosted(ext Extension) error {
 }
 
 func (a *app) installFederated(ext Extension) error {
-	script := ext.Authority.installScript()
+	script := resolveWorkspacePath(ext.Authority.installScript(), a.repoRoot)
 	envName := ext.Authority.installDestEnv()
 	if ext.DestFile == "" {
 		return a.fail("federated extension '%s' has no .destFile in registry", ext.Name)
@@ -367,6 +367,11 @@ func (a *app) run(args []string) int {
 			a.repoRoot = envRoot
 		} else if cwd, err := os.Getwd(); err == nil {
 			a.repoRoot = cwd
+		}
+	}
+	if a.repoRoot != "" {
+		if absRoot, err := filepath.Abs(a.repoRoot); err == nil {
+			a.repoRoot = absRoot
 		}
 	}
 	a.registryPath = filepath.Join(a.repoRoot, "federated", "registry.json")

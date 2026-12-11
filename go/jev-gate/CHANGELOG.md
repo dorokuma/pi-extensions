@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-10
+
+### Changed
+
+- **Non-root kernel-verified Magpie Hub identity support** (`resolveMagpieHubParent` in `identity.go`): added optional `ReadUID` (`/proc/<pid>/status` `Uid:` real == effective >= 0), `LookupUIDHome` (`os/user.LookupId` system account lookup, never `$HOME`), `VerifyAdminOwnedSystemMagpieExe`, `VerifyAdminOwnedReadOnlyDir`, `VerifyAdminOwnedXDGDataDir`, and `VerifyAdminProvisionedUserMagpieUnit` hooks on `IdentityEnv` (backfilled only when `!customProcReaders`, keeping existing 5-reader unit tests hermetically isolated from host `/proc` and host filesystems). For `parentUID > 0`, never trusts user-writable `<uidHome>/.local/bin/magpie` (`/root/.local/bin/magpie` remains `parentUID == 0` only): requires `root`-owned (`Uid == 0`), non-group/world-writable (`Perm&0o022 == 0`), non-symlink `/usr/local/bin/magpie` across its full ancestor directory chain (`/`, `/usr`, `/usr/local`, `/usr/local/bin`), zero `-c`/`--config`/`-config` daemon config override arguments, and clean daemon/manager environments across both `hop1Env` and `grandEnv` (blocking path/binary redirect keys `APPIMAGE`, `APPDIR`, `MAGPIE_BIN_DIR`, `MAGPIE_EXECUTABLE`, `MAGPIE_CONFIG*`, `MAGPIE_HOME*`, `MAGPIE_DATA*`, non-empty `LD_*` and `SYSTEMD_*` other than decimal `SYSTEMD_EXEC_PID`, and unverified `HOME`/`XDG_*` paths while permitting normal runtime keys such as `MAGPIE_WEB_KEY`/`MAGPIE_ADDR`, `root`-owned read-only `XDG_CONFIG_HOME`/`XDG_CONFIG_DIRS`/`XDG_DATA_DIRS` targets including unmaterialized distro paths like `/var/lib/snapd/desktop` under a verified `root`-owned depth `>= 2` parent, and the `60-flatpak` user export path `~/.local/share/flatpak/exports/share` iff its `systemd` subdirectory does not exist). User-level `0::/user.slice/user-<uid>.slice/user@<uid>.service/{app.slice/,session.slice/,}magpie.service` coexists with Magpie's live `~/.config/magpie` runtime directory while requiring a `root`-owned static unit (and optional `magpie.service.d`/`service.d` drop-ins) under `/etc/systemd/user`, `/usr/lib/systemd/user`, or `/lib/systemd/user`, line-by-line key auditing of `~/.config/environment.d/*`, and full directory scans across `/run/user/<uid>/systemd/*` and user systemd directories rejecting any `magpie.service*`, `service.d`, `*.service.d`, or alias symlinks targeting `magpie.service`.
+- **Dynamic user-home lazy schema directories in `cmd/jev-mcp`**: extracted `jevSchemaDirsForHome(home)` (`os.UserHomeDir()` falling back to `os/user.Current()`) so `<home>/.gemini/antigravity-cli/mcp/jev` is always targeted while `<home>/.agy-pro-home/.gemini/antigravity-cli/mcp/jev` is appended only when `<home>/.agy-pro-home` already exists.
+
 ## [0.5.2] - 2026-12-08
 
 ### Changed
