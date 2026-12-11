@@ -86,13 +86,25 @@ func expandHome(raw, home string) string {
 
 // workspaceRootOf derives the parent workspace directory holding sibling repos
 // (recognizing both standard <ws>/<repo> checkouts and <ws>/.wt/<repo>/<slug>
-// worktrees).
+// worktrees, including relative repoRoot or symlinks pointing into .wt).
 func workspaceRootOf(repoRoot string) string {
 	clean := filepath.Clean(repoRoot)
+	if clean != "" && !isAbsPath(clean) {
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+	}
 	p1 := filepath.Dir(clean)
 	p2 := filepath.Dir(p1)
 	if filepath.Base(p2) == ".wt" {
 		return filepath.Dir(p2)
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		rp1 := filepath.Dir(resolved)
+		rp2 := filepath.Dir(rp1)
+		if filepath.Base(rp2) == ".wt" {
+			return filepath.Dir(rp2)
+		}
 	}
 	return p1
 }
@@ -105,16 +117,28 @@ func resolveWorkspacePath(raw, repoRoot string) string {
 		return raw
 	}
 	repoClean := filepath.Clean(repoRoot)
+	if !isAbsPath(repoClean) {
+		if abs, err := filepath.Abs(repoClean); err == nil {
+			repoClean = abs
+		}
+	}
 	wsRoot := workspaceRootOf(repoClean)
 
 	if !isAbsPath(raw) {
 		if raw == ".." || strings.HasPrefix(raw, "../") {
+			trimmed := strings.TrimPrefix(strings.TrimPrefix(raw, ".."), "/")
+			wsCand := filepath.Clean(filepath.Join(wsRoot, filepath.FromSlash(trimmed)))
+			if wsRoot != filepath.Dir(repoClean) {
+				// Inside a .wt/<repo>/<slug> worktree, always prioritize the
+				// enclosing workspace root so a branch directory under .wt/<repo>/
+				// with the same name as a sibling repo can never hijack ../<sibling>.
+				return wsCand
+			}
 			direct := filepath.Clean(filepath.Join(repoClean, filepath.FromSlash(raw)))
 			if pathExistsOrSymlink(direct) {
 				return direct
 			}
-			trimmed := strings.TrimPrefix(strings.TrimPrefix(raw, ".."), "/")
-			return filepath.Clean(filepath.Join(wsRoot, filepath.FromSlash(trimmed)))
+			return wsCand
 		}
 		return filepath.Clean(filepath.Join(repoClean, filepath.FromSlash(raw)))
 	}

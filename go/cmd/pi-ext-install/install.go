@@ -369,6 +369,11 @@ func (a *app) run(args []string) int {
 			a.repoRoot = cwd
 		}
 	}
+	if a.repoRoot != "" {
+		if absRoot, err := filepath.Abs(a.repoRoot); err == nil {
+			a.repoRoot = absRoot
+		}
+	}
 	a.registryPath = filepath.Join(a.repoRoot, "federated", "registry.json")
 	reg, err := loadRegistry(a.registryPath)
 	if err != nil {

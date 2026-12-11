@@ -847,9 +847,30 @@ func TestNonRootHomeAndWorkspacePathResolution(t *testing.T) {
 		t.Fatalf("expected ~/ defaultDestDir anchor to protect alice dest-dir: rc=%d err=%s", rcZero, errZero)
 	}
 
-	// Verify .wt/<repo>/<slug> worktree layout resolves ../codegraph-go against aliceWS.
+	// Verify .wt/<repo>/<slug> worktree layout prioritizes aliceWS over any same-named
+	// branch directory under .wt/<repo>/, works across symlinks into .wt, and handles --repo-root . / PI_EXT_REPO_ROOT=.
 	wtRepo := filepath.Join(aliceWS, ".wt", "pi-extensions", "fix-non-root")
+	decoyBranchScript := filepath.Join(aliceWS, ".wt", "pi-extensions", "codegraph-go", "integrations", "pi", "install.sh")
+	writeTestFile(t, decoyBranchScript, "#!/usr/bin/env bash\necho decoy\n")
+	writeTestFile(t, filepath.Join(wtRepo, filepath.FromSlash(hostedRel)), "export default function ac() {}\n")
+	writeTestFile(t, filepath.Join(wtRepo, "federated", "registry.json"), string(data))
+
 	if got := resolveWorkspacePath(fedRel, wtRepo); got != siblingScript {
-		t.Fatalf("worktree resolveWorkspacePath = %q, want %q", got, siblingScript)
+		t.Fatalf("worktree resolveWorkspacePath = %q, want %q (must not be hijacked by %q)", got, siblingScript, decoyBranchScript)
+	}
+	wtLink := filepath.Join(base, "wt-link")
+	trySymlinkOrSkip(t, wtRepo, wtLink)
+	if got := resolveWorkspacePath(fedRel, wtLink); got != siblingScript {
+		t.Fatalf("symlinked worktree resolveWorkspacePath = %q, want %q", got, siblingScript)
+	}
+
+	t.Chdir(wtRepo)
+	rcDot, outDot, errDot := runApp(t, "", map[string]string{
+		"HOME":                     aliceHome,
+		"PI_EXT_REPO_ROOT":         ".",
+		"PI_EXT_TEST_PATH_NO_NODE": "1",
+	}, nil, "--repo-root", ".", "--audit")
+	if rcDot != 0 || strings.Contains(outDot+errDot, "/root/") || !strings.Contains(outDot, "present ("+siblingScript+")") {
+		t.Fatalf("--repo-root . inside .wt worktree failed (rc=%d):\nout=%s\nerr=%s", rcDot, outDot, errDot)
 	}
 }

@@ -89,6 +89,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -1468,6 +1469,13 @@ type IdentityEnv struct {
 	// LookupUIDHome optionally resolves a numeric UID's home directory via the
 	// system account database (never $HOME).
 	LookupUIDHome func(uid int) (string, bool)
+	// VerifyAdminProvisionedUserMagpieUnit optionally verifies that a user-level
+	// systemd --user magpie.service is backed by a root-owned non-writable static
+	// unit (/etc/systemd/user, /usr/lib/systemd/user, or /lib/systemd/user) with
+	// zero transient (/run/user/<uid>/systemd/transient) or user-writable unit/drop-in
+	// overrides. When nil (e.g. partial test fixtures), user-level magpie.service
+	// fails closed.
+	VerifyAdminProvisionedUserMagpieUnit func(uid int, uidHome string) bool
 	// Environ enumerates the environment for the PIG_EXT_SOCKET_<NAME> keys,
 	// whose names are not known in advance.
 	Environ func() []string
@@ -1484,22 +1492,23 @@ type IdentityEnv struct {
 // defaultIdentityEnv is the production identity environment.
 func defaultIdentityEnv() IdentityEnv {
 	return IdentityEnv{
-		Getenv:        os.Getenv,
-		Args:          os.Args,
-		PID:           os.Getpid(),
-		Timeout:       identityQueryTimeout,
-		ReadStat:      readProcPpid,
-		ReadCmdline:   readProcCmdline,
-		ReadArgv:      readProcArgv,
-		ReadEnviron:   readProcEnviron,
-		ReadExe:       readProcExe,
-		ReadCgroup:    readProcCgroup,
-		ReadUID:       readProcUID,
-		LookupUIDHome: lookupUIDHome,
-		Environ:       os.Environ,
-		HcSocketPath:  HcSocketFile,
-		QueryHcSocket: queryHcTerminalInfo,
-		ArgvCache:     defaultArgvCache,
+		Getenv:                               os.Getenv,
+		Args:                                 os.Args,
+		PID:                                  os.Getpid(),
+		Timeout:                              identityQueryTimeout,
+		ReadStat:                             readProcPpid,
+		ReadCmdline:                          readProcCmdline,
+		ReadArgv:                             readProcArgv,
+		ReadEnviron:                          readProcEnviron,
+		ReadExe:                              readProcExe,
+		ReadCgroup:                           readProcCgroup,
+		ReadUID:                              readProcUID,
+		LookupUIDHome:                        lookupUIDHome,
+		VerifyAdminProvisionedUserMagpieUnit: verifyAdminProvisionedUserMagpieUnit,
+		Environ:                              os.Environ,
+		HcSocketPath:                         HcSocketFile,
+		QueryHcSocket:                        queryHcTerminalInfo,
+		ArgvCache:                            defaultArgvCache,
 	}
 }
 
@@ -1598,11 +1607,14 @@ func fillIdentityDefaults(env *IdentityEnv) {
 	if env.ReadCgroup == nil {
 		env.ReadCgroup = readProcCgroup
 	}
-	if env.ReadUID == nil {
+	if env.ReadUID == nil && !customProcReaders {
 		env.ReadUID = readProcUID
 	}
-	if env.LookupUIDHome == nil {
+	if env.LookupUIDHome == nil && !customProcReaders {
 		env.LookupUIDHome = lookupUIDHome
+	}
+	if env.VerifyAdminProvisionedUserMagpieUnit == nil && !customProcReaders {
+		env.VerifyAdminProvisionedUserMagpieUnit = verifyAdminProvisionedUserMagpieUnit
 	}
 	if env.Environ == nil {
 		env.Environ = os.Environ
@@ -1919,15 +1931,167 @@ func isSystemdManagerExe(exe string) bool {
 	return exe == "/usr/lib/systemd/systemd" || exe == "/lib/systemd/systemd"
 }
 
-func verifySystemdUserManagerHop(env IdentityEnv, readUID func(int) (int, bool), grandPID, parentPID, parentUID int) (AncestorProcess, bool) {
-	if grandPID <= 1 || grandPID == env.PID || grandPID == parentPID {
+func isAdminOwnedReadOnlyInfo(info os.FileInfo, adminUID uint32) bool {
+	if info == nil || info.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st != nil && st.Uid == adminUID
+}
+
+func joinUnderRoot(rootDir, absPath string) string {
+	if rootDir == "" || rootDir == "/" {
+		return absPath
+	}
+	return filepath.Join(rootDir, strings.TrimPrefix(absPath, "/"))
+}
+
+func verifyAdminStaticUnitDirEntries(dPath string, adminUID uint32) bool {
+	info, err := os.Lstat(dPath)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if !info.IsDir() || !isAdminOwnedReadOnlyInfo(info, adminUID) {
+		return false
+	}
+	entries, err := os.ReadDir(dPath)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		eInfo, err := os.Lstat(filepath.Join(dPath, entry.Name()))
+		if err != nil || !eInfo.Mode().IsRegular() || !isAdminOwnedReadOnlyInfo(eInfo, adminUID) {
+			return false
+		}
+	}
+	return true
+}
+
+func verifyAdminStaticMagpieUnits(rootDir string, adminUID uint32) bool {
+	found := false
+	for _, sysDir := range []string{"/etc/systemd/user", "/usr/lib/systemd/user", "/lib/systemd/user"} {
+		dir := joinUnderRoot(rootDir, sysDir)
+		unitPath := filepath.Join(dir, "magpie.service")
+		info, err := os.Lstat(unitPath)
+		if err == nil {
+			if !info.Mode().IsRegular() || !isAdminOwnedReadOnlyInfo(info, adminUID) {
+				return false
+			}
+			dirInfo, dirErr := os.Lstat(dir)
+			if dirErr != nil || !dirInfo.IsDir() || !isAdminOwnedReadOnlyInfo(dirInfo, adminUID) {
+				return false
+			}
+			found = true
+		} else if !os.IsNotExist(err) {
+			return false
+		}
+		if !verifyAdminStaticUnitDirEntries(filepath.Join(dir, "magpie.service.d"), adminUID) {
+			return false
+		}
+	}
+	return found
+}
+
+func userWritableMagpieUnitPaths(rootDir string, uid int, uidHome string) []string {
+	runSystemd := joinUnderRoot(rootDir, fmt.Sprintf("/run/user/%d/systemd", uid))
+	paths := make([]string, 0, 22)
+	for _, sub := range []string{"transient", "user", "user.control", "generator", "generator.early", "generator.late"} {
+		base := filepath.Join(runSystemd, sub)
+		paths = append(paths,
+			filepath.Join(base, "magpie.service"),
+			filepath.Join(base, "magpie.service.d"),
+		)
+	}
+	paths = append(paths,
+		filepath.Join(runSystemd, "transient", "service.d"),
+		filepath.Join(runSystemd, "user", "service.d"),
+	)
+	for _, sub := range []string{
+		filepath.Join(uidHome, ".config", "systemd", "user"),
+		filepath.Join(uidHome, ".config", "systemd", "user.control"),
+		filepath.Join(uidHome, ".local", "share", "systemd", "user"),
+	} {
+		paths = append(paths,
+			filepath.Join(sub, "magpie.service"),
+			filepath.Join(sub, "magpie.service.d"),
+		)
+	}
+	paths = append(paths,
+		filepath.Join(uidHome, ".config", "systemd", "user", "service.d"),
+		filepath.Join(uidHome, ".local", "share", "systemd", "user", "service.d"),
+	)
+	return paths
+}
+
+func verifyAdminProvisionedUserMagpieUnitWith(rootDir string, adminUID uint32, uid int, uidHome string) bool {
+	if uid < 0 {
+		return false
+	}
+	uidHome = strings.TrimSpace(uidHome)
+	if uidHome == "" || !filepath.IsAbs(uidHome) {
+		return false
+	}
+	cleanedHome := filepath.Clean(uidHome)
+	if cleanedHome == "/" {
+		return false
+	}
+	for _, p := range userWritableMagpieUnitPaths(rootDir, uid, cleanedHome) {
+		if _, err := os.Lstat(p); err == nil || !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return verifyAdminStaticMagpieUnits(rootDir, adminUID)
+}
+
+// verifyAdminProvisionedUserMagpieUnit enforces that user-level systemd --user
+// magpie.service is backed by a root-owned (Uid == 0), non-group/world-writable
+// static unit under /etc/systemd/user, /usr/lib/systemd/user, or /lib/systemd/user,
+// with zero transient (/run/user/<uid>/systemd/transient) or user-writable
+// unit/drop-in overrides (ignoring XDG_RUNTIME_DIR and $HOME).
+func verifyAdminProvisionedUserMagpieUnit(uid int, uidHome string) bool {
+	return verifyAdminProvisionedUserMagpieUnitWith("/", 0, uid, uidHome)
+}
+
+func hasMagpieConfigOverrideArg(args []string) bool {
+	for _, arg := range args {
+		if arg == "--config" || arg == "--config-file" || arg == "-config-file" ||
+			strings.HasPrefix(arg, "--config=") ||
+			strings.HasPrefix(arg, "--config-file=") ||
+			strings.HasPrefix(arg, "-config-file=") {
+			return true
+		}
+		if strings.HasPrefix(arg, "-c") && !strings.HasPrefix(arg, "--") {
+			return true
+		}
+	}
+	return false
+}
+
+func isCleanSystemdUserManagerEnv(grandEnv map[string]string, uid int, uidHome string) bool {
+	if grandEnv["SYSTEMD_UNIT_PATH"] != "" {
+		return false
+	}
+	if v := grandEnv["XDG_CONFIG_HOME"]; v != "" && filepath.Clean(v) != filepath.Join(uidHome, ".config") {
+		return false
+	}
+	if v := grandEnv["XDG_DATA_HOME"]; v != "" && filepath.Clean(v) != filepath.Join(uidHome, ".local", "share") {
+		return false
+	}
+	if v := grandEnv["XDG_RUNTIME_DIR"]; v != "" && filepath.Clean(v) != fmt.Sprintf("/run/user/%d", uid) {
+		return false
+	}
+	return true
+}
+
+func verifySystemdUserManagerHop(env IdentityEnv, grandPID, parentPID, parentUID int, uidHome string) (AncestorProcess, bool) {
+	if env.ReadUID == nil || grandPID <= 1 || grandPID == env.PID || grandPID == parentPID {
 		return AncestorProcess{}, false
 	}
 	greatGrandPID, ok := env.ReadStat(grandPID)
 	if !ok || greatGrandPID != 1 {
 		return AncestorProcess{}, false
 	}
-	grandUID, ok := readUID(grandPID)
+	grandUID, ok := env.ReadUID(grandPID)
 	if !ok || grandUID != parentUID {
 		return AncestorProcess{}, false
 	}
@@ -1944,7 +2108,7 @@ func verifySystemdUserManagerHop(env IdentityEnv, readUID func(int) (int, bool),
 		return AncestorProcess{}, false
 	}
 	grandEnv := env.ReadEnviron(grandPID)
-	if grandEnv == nil {
+	if grandEnv == nil || !isCleanSystemdUserManagerEnv(grandEnv, parentUID, uidHome) {
 		return AncestorProcess{}, false
 	}
 	return AncestorProcess{
@@ -1956,6 +2120,31 @@ func verifySystemdUserManagerHop(env IdentityEnv, readUID func(int) (int, bool),
 	}, true
 }
 
+func verifyUserMagpieServiceBranch(env IdentityEnv, parentPID, grandPID, parentUID int, hop1Argv []string) ([]AncestorProcess, bool) {
+	if len(hop1Argv) > 2 && hasMagpieConfigOverrideArg(hop1Argv[2:]) {
+		return nil, false
+	}
+	if env.LookupUIDHome == nil || env.VerifyAdminProvisionedUserMagpieUnit == nil {
+		return nil, false
+	}
+	uidHome, ok := env.LookupUIDHome(parentUID)
+	if !ok || uidHome == "" || !filepath.IsAbs(uidHome) {
+		return nil, false
+	}
+	cleanedHome := filepath.Clean(uidHome)
+	if cleanedHome == "/" || !env.VerifyAdminProvisionedUserMagpieUnit(parentUID, cleanedHome) {
+		return nil, false
+	}
+	if grandPID == 1 {
+		return nil, true
+	}
+	hop2, ok := verifySystemdUserManagerHop(env, grandPID, parentPID, parentUID, cleanedHome)
+	if !ok {
+		return nil, false
+	}
+	return []AncestorProcess{hop2}, true
+}
+
 // magpieDaemonSubcommands are the long-running magpie subcommands: only these
 // can be the daemon process hosting an MCP server. A one-shot subcommand
 // (`install`, `upgrade`, a bare `magpie` ...) is never a trusted host.
@@ -1965,8 +2154,8 @@ var magpieDaemonSubcommands = map[string]bool{
 
 // resolveMagpieHubParent resolves the one MCP-mode host shape that carries no
 // HC_TERMINAL_ID: a resident Magpie Hub daemon (system magpie.service or
-// verified non-root/user systemd --user magpie.service) that hosts jev-mcp for
-// the main agent.
+// admin-provisioned static user systemd --user magpie.service) that hosts
+// jev-mcp for the main agent.
 func resolveMagpieHubParent(env IdentityEnv) (string, bool) {
 	return resolveMagpieHubParentWithUIDMode(env, env.ReadUID != nil)
 }
@@ -1974,14 +2163,6 @@ func resolveMagpieHubParent(env IdentityEnv) (string, bool) {
 func resolveMagpieHubParentWithUIDMode(env IdentityEnv, uidReaderInjected bool) (string, bool) {
 	if env.ReadStat == nil || env.ReadArgv == nil || env.ReadEnviron == nil || env.ReadExe == nil || env.ReadCgroup == nil {
 		return "", false
-	}
-	readUID := env.ReadUID
-	if readUID == nil {
-		readUID = readProcUID
-	}
-	lookupHome := env.LookupUIDHome
-	if lookupHome == nil {
-		lookupHome = lookupUIDHome
 	}
 
 	// ---- hop 0: this jev-mcp process ----
@@ -2012,8 +2193,11 @@ func resolveMagpieHubParentWithUIDMode(env IdentityEnv, uidReaderInjected bool) 
 	if err != nil || exe == "" || hop1Argv[0] != exe {
 		return "", false
 	}
-	parentUID, uidOK := readUID(parentPID)
-	if !isTrustedMagpieExe(exe, parentUID, uidOK, uidReaderInjected, lookupHome) {
+	parentUID, uidOK := 0, false
+	if uidReaderInjected && env.ReadUID != nil {
+		parentUID, uidOK = env.ReadUID(parentPID)
+	}
+	if !isTrustedMagpieExe(exe, parentUID, uidOK, uidReaderInjected, env.LookupUIDHome) {
 		return "", false
 	}
 
@@ -2033,13 +2217,11 @@ func resolveMagpieHubParentWithUIDMode(env IdentityEnv, uidReaderInjected bool) 
 			return "", false
 		}
 	case uidOK && parentUID >= 0 && isMagpieUserServiceCgroup(cg, parentUID):
-		if grandPID != 1 {
-			hop2, ok := verifySystemdUserManagerHop(env, readUID, grandPID, parentPID, parentUID)
-			if !ok {
-				return "", false
-			}
-			auditedHops = append(auditedHops, hop2)
+		extraHops, ok := verifyUserMagpieServiceBranch(env, parentPID, grandPID, parentUID, hop1Argv)
+		if !ok {
+			return "", false
 		}
+		auditedHops = append(auditedHops, extraHops...)
 	default:
 		return "", false
 	}
