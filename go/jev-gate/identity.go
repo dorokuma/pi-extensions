@@ -1475,11 +1475,17 @@ type IdentityEnv struct {
 	// Required whenever parentUID > 0; nil fails closed for non-root daemons.
 	VerifyAdminOwnedSystemMagpieExe func(exe string) bool
 	// VerifyAdminOwnedReadOnlyDir optionally verifies that a custom system directory
-	// (such as an admin-locked XDG_CONFIG_HOME or distro XDG_DATA_DIRS/XDG_CONFIG_DIRS
-	// component like /var/lib/flatpak/exports/share) and every ancestor from / down
-	// to it are non-symlink, root-owned (Uid == 0), and non-group/world-writable.
-	// Nil in pure in-memory test fixtures restricts XDG dirs to built-in standard paths.
+	// (such as an admin-locked XDG_CONFIG_HOME or XDG_CONFIG_DIRS component) and
+	// every ancestor from / down to it exist and are non-symlink, root-owned (Uid == 0),
+	// and non-group/world-writable.
 	VerifyAdminOwnedReadOnlyDir func(dir string) bool
+	// VerifyAdminOwnedXDGDataDir optionally verifies non-standard XDG_DATA_DIRS
+	// entries (allowing the 60-flatpak user export dir only when its systemd
+	// subdirectory does not exist, and package-registered system paths such as
+	// /var/lib/snapd/desktop whose deepest existing ancestor at depth >= 2 is
+	// root-owned and non-writable). Nil in pure in-memory test fixtures restricts
+	// XDG_DATA_DIRS to /usr/local/share and /usr/share.
+	VerifyAdminOwnedXDGDataDir func(cleanDir, cleanedHome string) bool
 	// VerifyAdminProvisionedUserMagpieUnit optionally verifies that a user-level
 	// systemd --user magpie.service is backed by a root-owned non-writable static
 	// unit (/etc/systemd/user, /usr/lib/systemd/user, or /lib/systemd/user) with
@@ -1517,6 +1523,7 @@ func defaultIdentityEnv() IdentityEnv {
 		LookupUIDHome:                        lookupUIDHome,
 		VerifyAdminOwnedSystemMagpieExe:      verifyAdminOwnedSystemMagpieExe,
 		VerifyAdminOwnedReadOnlyDir:          verifyAdminOwnedReadOnlyDir,
+		VerifyAdminOwnedXDGDataDir:           verifyAdminOwnedXDGDataDir,
 		VerifyAdminProvisionedUserMagpieUnit: verifyAdminProvisionedUserMagpieUnit,
 		Environ:                              os.Environ,
 		HcSocketPath:                         HcSocketFile,
@@ -1631,6 +1638,9 @@ func fillIdentityDefaults(env *IdentityEnv) {
 	}
 	if env.VerifyAdminOwnedReadOnlyDir == nil && !customProcReaders {
 		env.VerifyAdminOwnedReadOnlyDir = verifyAdminOwnedReadOnlyDir
+	}
+	if env.VerifyAdminOwnedXDGDataDir == nil && !customProcReaders {
+		env.VerifyAdminOwnedXDGDataDir = verifyAdminOwnedXDGDataDir
 	}
 	if env.VerifyAdminProvisionedUserMagpieUnit == nil && !customProcReaders {
 		env.VerifyAdminProvisionedUserMagpieUnit = verifyAdminProvisionedUserMagpieUnit
@@ -2024,6 +2034,49 @@ func verifyAdminOwnedReadOnlyDir(dir string) bool {
 	return verifyAdminOwnedReadOnlyDirWith("/", 0, dir)
 }
 
+func verifyUserFlatpakExportNoSystemd(flatpakShare string) bool {
+	if info, err := os.Lstat(flatpakShare); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(flatpakShare, "systemd"))
+	return err != nil && os.IsNotExist(err)
+}
+
+func verifyAdminOwnedXDGDataDirWith(rootDir string, adminUID uint32, cleanDir, cleanedHome string) bool {
+	if cleanDir == "" || !filepath.IsAbs(cleanDir) || cleanDir == "/" {
+		return false
+	}
+	if isUnderHomeDir(cleanDir, cleanedHome) {
+		if cleanDir != filepath.Join(cleanedHome, ".local", "share", "flatpak", "exports", "share") {
+			return false
+		}
+		return verifyUserFlatpakExportNoSystemd(cleanDir)
+	}
+	verifiedDepth := 0
+	for i, anc := range ancestorChainOfAbs(cleanDir) {
+		info, err := os.Lstat(joinUnderRoot(rootDir, anc))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return verifiedDepth >= 2
+			}
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || !isAdminOwnedReadOnlyInfo(info, adminUID) {
+			return false
+		}
+		verifiedDepth = i
+	}
+	return verifyAdminSystemdSubtreeIfPresent(rootDir, cleanDir, adminUID)
+}
+
+func verifyAdminOwnedXDGDataDir(cleanDir, cleanedHome string) bool {
+	return verifyAdminOwnedXDGDataDirWith("/", 0, cleanDir, cleanedHome)
+}
+
 func verifyAdminOwnedSystemMagpieExeWith(rootDir string, adminUID uint32, exe string) bool {
 	if exe != magpieSystemDaemonPath {
 		return false
@@ -2276,6 +2329,9 @@ func verifyAdminProvisionedUserMagpieUnitWith(rootDir string, adminUID uint32, u
 	if !scanUserEnvironmentD(filepath.Join(cleanedHome, ".config", "environment.d")) {
 		return false
 	}
+	if !verifyUserFlatpakExportNoSystemd(filepath.Join(cleanedHome, ".local", "share", "flatpak", "exports", "share")) {
+		return false
+	}
 	for _, dir := range userWritableSystemdDirs(rootDir, uid, cleanedHome) {
 		if !scanUserWritableSystemdDir(dir) {
 			return false
@@ -2339,22 +2395,23 @@ func isCleanXDGConfigDirs(v, cleanedHome string, verifyAdminDir func(string) boo
 	return true
 }
 
-func isCleanXDGDataDirs(v, cleanedHome string, verifyAdminDir func(string) bool) bool {
+func isCleanXDGDataDirs(v, cleanedHome string, verifyXDGDataDir func(cleanDir, cleanedHome string) bool) bool {
 	if v == "" {
 		return true
 	}
+	userFlatpakShare := filepath.Join(cleanedHome, ".local", "share", "flatpak", "exports", "share")
 	for _, part := range strings.Split(v, ":") {
 		if part == "" || !filepath.IsAbs(part) {
 			return false
 		}
 		clean := filepath.Clean(part)
-		if isUnderHomeDir(clean, cleanedHome) {
-			return false
-		}
 		if clean == "/usr/local/share" || clean == "/usr/share" {
 			continue
 		}
-		if verifyAdminDir == nil || !verifyAdminDir(clean) {
+		if isUnderHomeDir(clean, cleanedHome) && clean != userFlatpakShare {
+			return false
+		}
+		if verifyXDGDataDir == nil || !verifyXDGDataDir(clean, cleanedHome) {
 			return false
 		}
 	}
@@ -2401,7 +2458,7 @@ func isForbiddenLiveProcEnvEntry(k, v string) bool {
 	return false
 }
 
-func isCleanNonRootMagpieEnv(procEnv map[string]string, uid int, cleanedHome string, verifyAdminDir func(string) bool) bool {
+func isCleanNonRootMagpieEnv(procEnv map[string]string, uid int, cleanedHome string, verifyAdminDir func(string) bool, verifyXDGDataDir func(string, string) bool) bool {
 	if procEnv == nil {
 		return false
 	}
@@ -2423,7 +2480,7 @@ func isCleanNonRootMagpieEnv(procEnv map[string]string, uid int, cleanedHome str
 		return false
 	}
 	return isCleanXDGConfigDirs(procEnv["XDG_CONFIG_DIRS"], cleanedHome, verifyAdminDir) &&
-		isCleanXDGDataDirs(procEnv["XDG_DATA_DIRS"], cleanedHome, verifyAdminDir)
+		isCleanXDGDataDirs(procEnv["XDG_DATA_DIRS"], cleanedHome, verifyXDGDataDir)
 }
 
 func resolveVerifiedUIDHome(env IdentityEnv, uid int) (string, bool) {
@@ -2449,7 +2506,7 @@ func verifyNonRootMagpieDaemonCommon(env IdentityEnv, parentUID int, exe string,
 		return "", false
 	}
 	cleanedHome, ok := resolveVerifiedUIDHome(env, parentUID)
-	if !ok || !isCleanNonRootMagpieEnv(hop1Env, parentUID, cleanedHome, env.VerifyAdminOwnedReadOnlyDir) {
+	if !ok || !isCleanNonRootMagpieEnv(hop1Env, parentUID, cleanedHome, env.VerifyAdminOwnedReadOnlyDir, env.VerifyAdminOwnedXDGDataDir) {
 		return "", false
 	}
 	return cleanedHome, true
@@ -2480,7 +2537,7 @@ func verifySystemdUserManagerHop(env IdentityEnv, grandPID, parentPID, parentUID
 		return AncestorProcess{}, false
 	}
 	grandEnv := env.ReadEnviron(grandPID)
-	if grandEnv == nil || !isCleanNonRootMagpieEnv(grandEnv, parentUID, uidHome, env.VerifyAdminOwnedReadOnlyDir) {
+	if grandEnv == nil || !isCleanNonRootMagpieEnv(grandEnv, parentUID, uidHome, env.VerifyAdminOwnedReadOnlyDir, env.VerifyAdminOwnedXDGDataDir) {
 		return AncestorProcess{}, false
 	}
 	return AncestorProcess{
@@ -2506,7 +2563,7 @@ func verifyUserMagpieServiceBranch(env IdentityEnv, parentPID, grandPID, parentU
 			return nil, false
 		}
 	}
-	if !isCleanNonRootMagpieEnv(hop1Env, parentUID, cleanedHome, env.VerifyAdminOwnedReadOnlyDir) {
+	if !isCleanNonRootMagpieEnv(hop1Env, parentUID, cleanedHome, env.VerifyAdminOwnedReadOnlyDir, env.VerifyAdminOwnedXDGDataDir) {
 		return nil, false
 	}
 	if !env.VerifyAdminProvisionedUserMagpieUnit(parentUID, cleanedHome) {
