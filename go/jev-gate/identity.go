@@ -1469,10 +1469,16 @@ type IdentityEnv struct {
 	// LookupUIDHome optionally resolves a numeric UID's home directory via the
 	// system account database (never $HOME).
 	LookupUIDHome func(uid int) (string, bool)
+	// VerifyAdminOwnedSystemMagpieExe optionally verifies that /usr/local/bin/magpie
+	// and every ancestor directory (/, /usr, /usr/local, /usr/local/bin) are
+	// non-symlink, root-owned (Uid == 0), and non-group/world-writable (Perm&0o022 == 0).
+	// Required whenever parentUID > 0; nil fails closed for non-root daemons.
+	VerifyAdminOwnedSystemMagpieExe func(exe string) bool
 	// VerifyAdminProvisionedUserMagpieUnit optionally verifies that a user-level
 	// systemd --user magpie.service is backed by a root-owned non-writable static
 	// unit (/etc/systemd/user, /usr/lib/systemd/user, or /lib/systemd/user) with
-	// zero transient (/run/user/<uid>/systemd/transient) or user-writable unit/drop-in
+	// zero transient (/run/user/<uid>/systemd/transient), environment.d, user
+	// default config (~/.config/magpie, ~/.magpie), or user-writable unit/drop-in/alias
 	// overrides. When nil (e.g. partial test fixtures), user-level magpie.service
 	// fails closed.
 	VerifyAdminProvisionedUserMagpieUnit func(uid int, uidHome string) bool
@@ -1504,6 +1510,7 @@ func defaultIdentityEnv() IdentityEnv {
 		ReadCgroup:                           readProcCgroup,
 		ReadUID:                              readProcUID,
 		LookupUIDHome:                        lookupUIDHome,
+		VerifyAdminOwnedSystemMagpieExe:      verifyAdminOwnedSystemMagpieExe,
 		VerifyAdminProvisionedUserMagpieUnit: verifyAdminProvisionedUserMagpieUnit,
 		Environ:                              os.Environ,
 		HcSocketPath:                         HcSocketFile,
@@ -1612,6 +1619,9 @@ func fillIdentityDefaults(env *IdentityEnv) {
 	}
 	if env.LookupUIDHome == nil && !customProcReaders {
 		env.LookupUIDHome = lookupUIDHome
+	}
+	if env.VerifyAdminOwnedSystemMagpieExe == nil && !customProcReaders {
+		env.VerifyAdminOwnedSystemMagpieExe = verifyAdminOwnedSystemMagpieExe
 	}
 	if env.VerifyAdminProvisionedUserMagpieUnit == nil && !customProcReaders {
 		env.VerifyAdminProvisionedUserMagpieUnit = verifyAdminProvisionedUserMagpieUnit
@@ -1791,9 +1801,9 @@ func negativeAncestorMarker(env IdentityEnv, chain []AncestorProcess, limit int)
 	return 0, ""
 }
 
-// magpieDaemonPath is the legacy root-installed Magpie Hub daemon executable;
-// magpieSystemDaemonPath is the system-wide install path, and per-user installs
-// resolve via /proc/<pid>/status UID + system account HomeDir (<home>/.local/bin/magpie).
+// magpieDaemonPath is the legacy root-only Magpie Hub daemon executable;
+// magpieSystemDaemonPath is the root-owned system-wide install path required
+// whenever parentUID > 0 (user-writable <home>/.local/bin/magpie is never trusted).
 const (
 	magpieDaemonPath       = "/root/.local/bin/magpie"
 	magpieSystemDaemonPath = "/usr/local/bin/magpie"
@@ -1853,22 +1863,17 @@ func lookupUIDHome(uid int) (string, bool) {
 	return cleaned, true
 }
 
-func isTrustedMagpieExe(exe string, parentUID int, uidOK, uidReaderInjected bool, lookupHome func(int) (string, bool)) bool {
-	if exe == magpieSystemDaemonPath {
-		return true
-	}
-	if exe == magpieDaemonPath && ((uidOK && parentUID == 0) || (!uidReaderInjected && !uidOK)) {
-		return true
-	}
-	if uidOK && parentUID >= 0 && lookupHome != nil {
-		if uidHome, ok := lookupHome(parentUID); ok && uidHome != "" && filepath.IsAbs(uidHome) {
-			cleaned := filepath.Clean(uidHome)
-			if cleaned != "/" && exe == filepath.Join(cleaned, ".local", "bin", "magpie") {
-				return true
-			}
+func isTrustedMagpieExe(exe string, parentUID int, uidOK, uidReaderInjected bool) bool {
+	if uidReaderInjected {
+		if !uidOK || parentUID < 0 {
+			return false
 		}
+		if parentUID == 0 {
+			return exe == magpieSystemDaemonPath || exe == magpieDaemonPath
+		}
+		return exe == magpieSystemDaemonPath
 	}
-	return false
+	return !uidOK && (exe == magpieSystemDaemonPath || exe == magpieDaemonPath)
 }
 
 // magpieServiceCgroupPath is the cgroup the resident system magpie.service unit
@@ -1946,12 +1951,30 @@ func joinUnderRoot(rootDir, absPath string) string {
 	return filepath.Join(rootDir, strings.TrimPrefix(absPath, "/"))
 }
 
+func verifyAdminOwnedSystemMagpieExeWith(rootDir string, adminUID uint32, exe string) bool {
+	if exe != magpieSystemDaemonPath {
+		return false
+	}
+	for _, anc := range []string{"/", "/usr", "/usr/local", "/usr/local/bin"} {
+		info, err := os.Lstat(joinUnderRoot(rootDir, anc))
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || !isAdminOwnedReadOnlyInfo(info, adminUID) {
+			return false
+		}
+	}
+	binInfo, err := os.Lstat(joinUnderRoot(rootDir, magpieSystemDaemonPath))
+	return err == nil && binInfo.Mode().IsRegular() && isAdminOwnedReadOnlyInfo(binInfo, adminUID)
+}
+
+func verifyAdminOwnedSystemMagpieExe(exe string) bool {
+	return verifyAdminOwnedSystemMagpieExeWith("/", 0, exe)
+}
+
 func verifyAdminStaticUnitDirEntries(dPath string, adminUID uint32) bool {
 	info, err := os.Lstat(dPath)
 	if err != nil {
 		return os.IsNotExist(err)
 	}
-	if !info.IsDir() || !isAdminOwnedReadOnlyInfo(info, adminUID) {
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() || !isAdminOwnedReadOnlyInfo(info, adminUID) {
 		return false
 	}
 	entries, err := os.ReadDir(dPath)
@@ -1978,7 +2001,7 @@ func verifyAdminStaticMagpieUnits(rootDir string, adminUID uint32) bool {
 				return false
 			}
 			dirInfo, dirErr := os.Lstat(dir)
-			if dirErr != nil || !dirInfo.IsDir() || !isAdminOwnedReadOnlyInfo(dirInfo, adminUID) {
+			if dirErr != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() || !isAdminOwnedReadOnlyInfo(dirInfo, adminUID) {
 				return false
 			}
 			found = true
@@ -1988,39 +2011,81 @@ func verifyAdminStaticMagpieUnits(rootDir string, adminUID uint32) bool {
 		if !verifyAdminStaticUnitDirEntries(filepath.Join(dir, "magpie.service.d"), adminUID) {
 			return false
 		}
+		if !verifyAdminStaticUnitDirEntries(filepath.Join(dir, "service.d"), adminUID) {
+			return false
+		}
 	}
 	return found
 }
 
-func userWritableMagpieUnitPaths(rootDir string, uid int, uidHome string) []string {
+func symlinkTargetsMagpieUnit(linkPath string) bool {
+	target, err := os.Readlink(linkPath)
+	if err != nil {
+		return true
+	}
+	if strings.Contains(target, "magpie.service") {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(linkPath)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	return strings.Contains(resolved, "magpie.service")
+}
+
+func isForbiddenUserSystemdEntry(dir, name string) bool {
+	if strings.HasPrefix(name, "magpie.service") || name == "service.d" || strings.HasSuffix(name, ".service.d") {
+		return true
+	}
+	fullPath := filepath.Join(dir, name)
+	info, err := os.Lstat(fullPath)
+	if err != nil {
+		return true
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return symlinkTargetsMagpieUnit(fullPath)
+	}
+	return false
+}
+
+func scanUserWritableSystemdDir(dir string) bool {
+	for _, fixed := range []string{"magpie.service", "magpie.service.d"} {
+		if _, err := os.Lstat(filepath.Join(dir, fixed)); err == nil || !os.IsNotExist(err) {
+			return false
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if isForbiddenUserSystemdEntry(dir, entry.Name()) {
+			return false
+		}
+	}
+	return true
+}
+
+func userWritableSystemdDirs(rootDir string, uid int, cleanedHome string) []string {
 	runSystemd := joinUnderRoot(rootDir, fmt.Sprintf("/run/user/%d/systemd", uid))
-	paths := make([]string, 0, 22)
-	for _, sub := range []string{"transient", "user", "user.control", "generator", "generator.early", "generator.late"} {
-		base := filepath.Join(runSystemd, sub)
-		paths = append(paths,
-			filepath.Join(base, "magpie.service"),
-			filepath.Join(base, "magpie.service.d"),
-		)
+	return []string{
+		filepath.Join(runSystemd, "transient"),
+		filepath.Join(runSystemd, "user"),
+		filepath.Join(runSystemd, "user.control"),
+		filepath.Join(runSystemd, "generator"),
+		filepath.Join(runSystemd, "generator.early"),
+		filepath.Join(runSystemd, "generator.late"),
+		filepath.Join(cleanedHome, ".config", "systemd", "user"),
+		filepath.Join(cleanedHome, ".config", "systemd", "user.control"),
+		filepath.Join(cleanedHome, ".local", "share", "systemd", "user"),
 	}
-	paths = append(paths,
-		filepath.Join(runSystemd, "transient", "service.d"),
-		filepath.Join(runSystemd, "user", "service.d"),
-	)
-	for _, sub := range []string{
-		filepath.Join(uidHome, ".config", "systemd", "user"),
-		filepath.Join(uidHome, ".config", "systemd", "user.control"),
-		filepath.Join(uidHome, ".local", "share", "systemd", "user"),
-	} {
-		paths = append(paths,
-			filepath.Join(sub, "magpie.service"),
-			filepath.Join(sub, "magpie.service.d"),
-		)
-	}
-	paths = append(paths,
-		filepath.Join(uidHome, ".config", "systemd", "user", "service.d"),
-		filepath.Join(uidHome, ".local", "share", "systemd", "user", "service.d"),
-	)
-	return paths
 }
 
 func verifyAdminProvisionedUserMagpieUnitWith(rootDir string, adminUID uint32, uid int, uidHome string) bool {
@@ -2035,8 +2100,17 @@ func verifyAdminProvisionedUserMagpieUnitWith(rootDir string, adminUID uint32, u
 	if cleanedHome == "/" {
 		return false
 	}
-	for _, p := range userWritableMagpieUnitPaths(rootDir, uid, cleanedHome) {
-		if _, err := os.Lstat(p); err == nil || !os.IsNotExist(err) {
+	for _, forbiddenPath := range []string{
+		filepath.Join(cleanedHome, ".config", "environment.d"),
+		filepath.Join(cleanedHome, ".config", "magpie"),
+		filepath.Join(cleanedHome, ".magpie"),
+	} {
+		if _, err := os.Lstat(forbiddenPath); err == nil || !os.IsNotExist(err) {
+			return false
+		}
+	}
+	for _, dir := range userWritableSystemdDirs(rootDir, uid, cleanedHome) {
+		if !scanUserWritableSystemdDir(dir) {
 			return false
 		}
 	}
@@ -2046,8 +2120,8 @@ func verifyAdminProvisionedUserMagpieUnitWith(rootDir string, adminUID uint32, u
 // verifyAdminProvisionedUserMagpieUnit enforces that user-level systemd --user
 // magpie.service is backed by a root-owned (Uid == 0), non-group/world-writable
 // static unit under /etc/systemd/user, /usr/lib/systemd/user, or /lib/systemd/user,
-// with zero transient (/run/user/<uid>/systemd/transient) or user-writable
-// unit/drop-in overrides (ignoring XDG_RUNTIME_DIR and $HOME).
+// with zero transient/runtime/user systemd unit, alias, drop-in, environment.d,
+// or user-home magpie config directory overrides.
 func verifyAdminProvisionedUserMagpieUnit(uid int, uidHome string) bool {
 	return verifyAdminProvisionedUserMagpieUnitWith("/", 0, uid, uidHome)
 }
@@ -2067,20 +2141,99 @@ func hasMagpieConfigOverrideArg(args []string) bool {
 	return false
 }
 
-func isCleanSystemdUserManagerEnv(grandEnv map[string]string, uid int, uidHome string) bool {
-	if grandEnv["SYSTEMD_UNIT_PATH"] != "" {
-		return false
+func isCleanXDGConfigDirs(v string) bool {
+	if v == "" {
+		return true
 	}
-	if v := grandEnv["XDG_CONFIG_HOME"]; v != "" && filepath.Clean(v) != filepath.Join(uidHome, ".config") {
-		return false
-	}
-	if v := grandEnv["XDG_DATA_HOME"]; v != "" && filepath.Clean(v) != filepath.Join(uidHome, ".local", "share") {
-		return false
-	}
-	if v := grandEnv["XDG_RUNTIME_DIR"]; v != "" && filepath.Clean(v) != fmt.Sprintf("/run/user/%d", uid) {
-		return false
+	for _, part := range strings.Split(v, ":") {
+		if part == "" || !filepath.IsAbs(part) {
+			return false
+		}
+		clean := filepath.Clean(part)
+		if clean != "/etc/xdg" && !strings.HasPrefix(clean, "/etc/xdg/") {
+			return false
+		}
 	}
 	return true
+}
+
+func isCleanXDGDataDirs(v string) bool {
+	if v == "" {
+		return true
+	}
+	for _, part := range strings.Split(v, ":") {
+		if part == "" || !filepath.IsAbs(part) {
+			return false
+		}
+		clean := filepath.Clean(part)
+		if clean != "/usr/local/share" && clean != "/usr/share" {
+			return false
+		}
+	}
+	return true
+}
+
+func isCleanAbsPathOrEmpty(v, wantClean string) bool {
+	if v == "" {
+		return true
+	}
+	return filepath.IsAbs(v) && filepath.Clean(v) == wantClean
+}
+
+func isCleanNonRootMagpieEnv(procEnv map[string]string, uid int, cleanedHome string) bool {
+	if procEnv == nil {
+		return false
+	}
+	for k, v := range procEnv {
+		if strings.HasPrefix(k, "MAGPIE_") {
+			return false
+		}
+		if (k == "SYSTEMD_UNIT_PATH" || k == "LD_PRELOAD" || k == "LD_LIBRARY_PATH" || k == "LD_AUDIT") && v != "" {
+			return false
+		}
+	}
+	if !isCleanAbsPathOrEmpty(procEnv["HOME"], cleanedHome) {
+		return false
+	}
+	if !isCleanAbsPathOrEmpty(procEnv["XDG_CONFIG_HOME"], filepath.Join(cleanedHome, ".config")) {
+		return false
+	}
+	if !isCleanAbsPathOrEmpty(procEnv["XDG_DATA_HOME"], filepath.Join(cleanedHome, ".local", "share")) {
+		return false
+	}
+	if !isCleanAbsPathOrEmpty(procEnv["XDG_RUNTIME_DIR"], fmt.Sprintf("/run/user/%d", uid)) {
+		return false
+	}
+	return isCleanXDGConfigDirs(procEnv["XDG_CONFIG_DIRS"]) && isCleanXDGDataDirs(procEnv["XDG_DATA_DIRS"])
+}
+
+func resolveVerifiedUIDHome(env IdentityEnv, uid int) (string, bool) {
+	if env.LookupUIDHome == nil {
+		return "", false
+	}
+	uidHome, ok := env.LookupUIDHome(uid)
+	if !ok || uidHome == "" || !filepath.IsAbs(uidHome) {
+		return "", false
+	}
+	cleaned := filepath.Clean(uidHome)
+	if cleaned == "/" {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func verifyNonRootMagpieDaemonCommon(env IdentityEnv, parentUID int, exe string, hop1Argv []string, hop1Env map[string]string) (string, bool) {
+	if env.VerifyAdminOwnedSystemMagpieExe == nil || !env.VerifyAdminOwnedSystemMagpieExe(exe) {
+		return "", false
+	}
+	if len(hop1Argv) > 2 && hasMagpieConfigOverrideArg(hop1Argv[2:]) {
+		return "", false
+	}
+	cleanedHome, ok := resolveVerifiedUIDHome(env, parentUID)
+	if !ok || !isCleanNonRootMagpieEnv(hop1Env, parentUID, cleanedHome) {
+		return "", false
+	}
+	return cleanedHome, true
 }
 
 func verifySystemdUserManagerHop(env IdentityEnv, grandPID, parentPID, parentUID int, uidHome string) (AncestorProcess, bool) {
@@ -2108,7 +2261,7 @@ func verifySystemdUserManagerHop(env IdentityEnv, grandPID, parentPID, parentUID
 		return AncestorProcess{}, false
 	}
 	grandEnv := env.ReadEnviron(grandPID)
-	if grandEnv == nil || !isCleanSystemdUserManagerEnv(grandEnv, parentUID, uidHome) {
+	if grandEnv == nil || !isCleanNonRootMagpieEnv(grandEnv, parentUID, uidHome) {
 		return AncestorProcess{}, false
 	}
 	return AncestorProcess{
@@ -2120,19 +2273,24 @@ func verifySystemdUserManagerHop(env IdentityEnv, grandPID, parentPID, parentUID
 	}, true
 }
 
-func verifyUserMagpieServiceBranch(env IdentityEnv, parentPID, grandPID, parentUID int, hop1Argv []string) ([]AncestorProcess, bool) {
+func verifyUserMagpieServiceBranch(env IdentityEnv, parentPID, grandPID, parentUID int, cleanedHome string, hop1Argv []string, hop1Env map[string]string) ([]AncestorProcess, bool) {
 	if len(hop1Argv) > 2 && hasMagpieConfigOverrideArg(hop1Argv[2:]) {
 		return nil, false
 	}
-	if env.LookupUIDHome == nil || env.VerifyAdminProvisionedUserMagpieUnit == nil {
+	if env.VerifyAdminProvisionedUserMagpieUnit == nil {
 		return nil, false
 	}
-	uidHome, ok := env.LookupUIDHome(parentUID)
-	if !ok || uidHome == "" || !filepath.IsAbs(uidHome) {
+	if cleanedHome == "" {
+		var ok bool
+		cleanedHome, ok = resolveVerifiedUIDHome(env, parentUID)
+		if !ok {
+			return nil, false
+		}
+	}
+	if !isCleanNonRootMagpieEnv(hop1Env, parentUID, cleanedHome) {
 		return nil, false
 	}
-	cleanedHome := filepath.Clean(uidHome)
-	if cleanedHome == "/" || !env.VerifyAdminProvisionedUserMagpieUnit(parentUID, cleanedHome) {
+	if !env.VerifyAdminProvisionedUserMagpieUnit(parentUID, cleanedHome) {
 		return nil, false
 	}
 	if grandPID == 1 {
@@ -2197,8 +2355,15 @@ func resolveMagpieHubParentWithUIDMode(env IdentityEnv, uidReaderInjected bool) 
 	if uidReaderInjected && env.ReadUID != nil {
 		parentUID, uidOK = env.ReadUID(parentPID)
 	}
-	if !isTrustedMagpieExe(exe, parentUID, uidOK, uidReaderInjected, env.LookupUIDHome) {
+	if !isTrustedMagpieExe(exe, parentUID, uidOK, uidReaderInjected) {
 		return "", false
+	}
+	cleanedHome := ""
+	if uidOK && parentUID > 0 {
+		cleanedHome, ok = verifyNonRootMagpieDaemonCommon(env, parentUID, exe, hop1Argv, hop1Env)
+		if !ok {
+			return "", false
+		}
 	}
 
 	cg, err := env.ReadCgroup(parentPID)
@@ -2217,7 +2382,7 @@ func resolveMagpieHubParentWithUIDMode(env IdentityEnv, uidReaderInjected bool) 
 			return "", false
 		}
 	case uidOK && parentUID >= 0 && isMagpieUserServiceCgroup(cg, parentUID):
-		extraHops, ok := verifyUserMagpieServiceBranch(env, parentPID, grandPID, parentUID, hop1Argv)
+		extraHops, ok := verifyUserMagpieServiceBranch(env, parentPID, grandPID, parentUID, cleanedHome, hop1Argv, hop1Env)
 		if !ok {
 			return "", false
 		}

@@ -864,6 +864,16 @@ func TestNonRootHomeAndWorkspacePathResolution(t *testing.T) {
 		t.Fatalf("symlinked worktree resolveWorkspacePath = %q, want %q", got, siblingScript)
 	}
 
+	// External symlink pointing to a normal <ws>/<repo> checkout must resolve sibling repos
+	// against the real enclosing workspace (rp1 = aliceWS), never the symlink's lexical parent.
+	checkoutLink := filepath.Join(base, "pi-link")
+	decoyParentScript := filepath.Join(base, "codegraph-go", "integrations", "pi", "install.sh")
+	writeTestFile(t, decoyParentScript, "#!/usr/bin/env bash\necho wrong-parent\n")
+	trySymlinkOrSkip(t, repoRoot, checkoutLink)
+	if got := resolveWorkspacePath(fedRel, checkoutLink); got != siblingScript {
+		t.Fatalf("symlinked checkout resolveWorkspacePath = %q, want %q (got lexical parent %q)", got, siblingScript, decoyParentScript)
+	}
+
 	t.Chdir(wtRepo)
 	rcDot, outDot, errDot := runApp(t, "", map[string]string{
 		"HOME":                     aliceHome,

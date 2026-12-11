@@ -86,7 +86,8 @@ func expandHome(raw, home string) string {
 
 // workspaceRootOf derives the parent workspace directory holding sibling repos
 // (recognizing both standard <ws>/<repo> checkouts and <ws>/.wt/<repo>/<slug>
-// worktrees, including relative repoRoot or symlinks pointing into .wt).
+// worktrees, resolving symlinks on clean first and falling back to lexical
+// traversal only when clean does not exist on disk).
 func workspaceRootOf(repoRoot string) string {
 	clean := filepath.Clean(repoRoot)
 	if clean != "" && !isAbsPath(clean) {
@@ -94,17 +95,18 @@ func workspaceRootOf(repoRoot string) string {
 			clean = abs
 		}
 	}
-	p1 := filepath.Dir(clean)
-	p2 := filepath.Dir(p1)
-	if filepath.Base(p2) == ".wt" {
-		return filepath.Dir(p2)
-	}
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		rp1 := filepath.Dir(resolved)
+	if realClean, err := filepath.EvalSymlinks(clean); err == nil {
+		rp1 := filepath.Dir(realClean)
 		rp2 := filepath.Dir(rp1)
 		if filepath.Base(rp2) == ".wt" {
 			return filepath.Dir(rp2)
 		}
+		return rp1
+	}
+	p1 := filepath.Dir(clean)
+	p2 := filepath.Dir(p1)
+	if filepath.Base(p2) == ".wt" {
+		return filepath.Dir(p2)
 	}
 	return p1
 }

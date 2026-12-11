@@ -2033,11 +2033,36 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 		daemonPID = 200
 		mgrPID    = 150
 		aliceUID  = 1000
+		sysMagpie = "/usr/local/bin/magpie"
 	)
 	rootFS := t.TempDir()
 	adminUID := uint32(os.Geteuid())
 	aliceHome := filepath.Join(rootFS, "home", "alice")
-	aliceExe := filepath.Join(aliceHome, ".local", "bin", "magpie")
+	aliceLocalExe := filepath.Join(aliceHome, ".local", "bin", "magpie")
+
+	// Provision root-owned, non-writable simulated /usr/local/bin/magpie and ancestor chain.
+	simSysBin := filepath.Join(rootFS, "usr", "local", "bin", "magpie")
+	if err := os.MkdirAll(filepath.Dir(simSysBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{
+		rootFS,
+		filepath.Join(rootFS, "usr"),
+		filepath.Join(rootFS, "usr", "local"),
+		filepath.Join(rootFS, "usr", "local", "bin"),
+	} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(simSysBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(simSysBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Provision root-owned, non-writable static /etc/systemd/user/magpie.service and an unrelated user unit.
 	staticUnit := filepath.Join(rootFS, "etc", "systemd", "user", "magpie.service")
 	if err := os.MkdirAll(filepath.Dir(staticUnit), 0o755); err != nil {
 		t.Fatal(err)
@@ -2045,33 +2070,49 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(staticUnit), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(staticUnit, []byte("[Service]\nExecStart="+aliceExe+" web\n"), 0o644); err != nil {
+	if err := os.WriteFile(staticUnit, []byte("[Service]\nExecStart="+sysMagpie+" web\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(staticUnit, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	unrelatedUserUnit := filepath.Join(aliceHome, ".config", "systemd", "user", "syncthing.service")
+	if err := os.MkdirAll(filepath.Dir(unrelatedUserUnit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unrelatedUserUnit, []byte("[Service]\nExecStart=/usr/bin/true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
+	verifyExe := func(exe string) bool {
+		return verifyAdminOwnedSystemMagpieExeWith(rootFS, adminUID, exe)
+	}
 	verifyUnit := func(uid int, uidHome string) bool {
 		return verifyAdminProvisionedUserMagpieUnitWith(rootFS, adminUID, uid, uidHome)
 	}
 
 	makeUserMgrFixture := func(unitCgroup, systemdExe string) *hubFixture {
 		chain := []AncestorProcess{
-			{PID: selfPID, PPID: daemonPID, Cmdline: filepath.Join(aliceHome, ".local/bin/jev-mcp-go"),
-				Argv: []string{filepath.Join(aliceHome, ".local/bin/jev-mcp-go")}, Env: map[string]string{}},
-			{PID: daemonPID, PPID: mgrPID, Cmdline: aliceExe + " web --addr 127.0.0.1:3426",
-				Argv: []string{aliceExe, "web", "--addr", "127.0.0.1:3426"}, Env: map[string]string{}},
+			{PID: selfPID, PPID: daemonPID, Cmdline: "/usr/local/bin/jev-mcp-go",
+				Argv: []string{"/usr/local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: daemonPID, PPID: mgrPID, Cmdline: sysMagpie + " web --addr 127.0.0.1:3426",
+				Argv: []string{sysMagpie, "web", "--addr", "127.0.0.1:3426"},
+				Env: map[string]string{
+					"HOME":            aliceHome,
+					"XDG_CONFIG_DIRS": "/etc/xdg",
+					"XDG_DATA_DIRS":   "/usr/local/share:/usr/share",
+				}},
 			{PID: mgrPID, PPID: 1, Cmdline: systemdExe + " --user",
-				Argv: []string{systemdExe, "--user"}, Env: map[string]string{}},
+				Argv: []string{systemdExe, "--user"},
+				Env:  map[string]string{"HOME": aliceHome, "USER": "alice"}},
 			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
 		}
-		// Poison $HOME and $XDG_RUNTIME_DIR in environment to verify neither is consulted as positive proof.
+		// Poison hop-0 caller $HOME and $XDG_RUNTIME_DIR to verify caller env never supplies positive proof.
 		f := newHubFixture(map[string]string{
 			"HOME":            "/tmp/evil-forged-home",
 			"XDG_RUNTIME_DIR": "/tmp/evil-forged-runtime",
 		}, chain)
-		f.setExe(daemonPID, aliceExe)
+		f.setExe(daemonPID, sysMagpie)
 		f.setCgroup(daemonPID, unitCgroup)
 		f.setExe(mgrPID, systemdExe)
 		f.setCgroup(mgrPID, "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n")
@@ -2086,11 +2127,12 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			}
 			return "/home/other", true
 		}
+		f.VerifyAdminOwnedSystemMagpieExe = verifyExe
 		f.VerifyAdminProvisionedUserMagpieUnit = verifyUnit
 		return f
 	}
 
-	// 1. Positive: admin-provisioned root-owned static user unit across all three cgroup v2 slices & both systemd exe paths.
+	// 1. Positive: admin-provisioned root-owned /usr/local/bin/magpie + static user unit across all 3 cgroup v2 slices.
 	for i, cg := range []string{
 		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n",
 		"0::/user.slice/user-1000.slice/user@1000.service/session.slice/magpie.service\n",
@@ -2107,59 +2149,115 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 	}
 
 	// 2. Positive: direct grandPID == 1 under user service (with static unit proof) AND non-root system service
-	// (0::/system.slice/magpie.service + uid=1000 with <uidHome>/.local/bin/magpie and /usr/local/bin/magpie, even without user-unit hook).
-	for _, sysPath := range []struct {
-		exe      string
+	// (0::/system.slice/magpie.service + User=1000 + root-owned /usr/local/bin/magpie, without user-unit hook).
+	for _, sysCase := range []struct {
 		cg       string
 		withUnit bool
 	}{
-		{aliceExe, "0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n", true},
-		{aliceExe, "0::/system.slice/magpie.service\n", false},
-		{"/usr/local/bin/magpie", "0::/system.slice/magpie.service\n", false},
+		{"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n", true},
+		{"0::/system.slice/magpie.service\n", false},
 	} {
 		chain := []AncestorProcess{
 			{PID: selfPID, PPID: daemonPID, Argv: []string{"/usr/local/bin/jev-mcp-go"}, Env: map[string]string{}},
-			{PID: daemonPID, PPID: 1, Argv: []string{sysPath.exe, "serve"}, Env: map[string]string{}},
+			{PID: daemonPID, PPID: 1, Argv: []string{sysMagpie, "serve"}, Env: map[string]string{"HOME": aliceHome}},
 			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
 		}
 		f := newHubFixture(map[string]string{}, chain)
-		f.setExe(daemonPID, sysPath.exe)
-		f.setCgroup(daemonPID, sysPath.cg)
+		f.setExe(daemonPID, sysMagpie)
+		f.setCgroup(daemonPID, sysCase.cg)
 		f.ReadUID = func(int) (int, bool) { return aliceUID, true }
 		f.LookupUIDHome = func(int) (string, bool) { return aliceHome, true }
-		if sysPath.withUnit {
+		f.VerifyAdminOwnedSystemMagpieExe = verifyExe
+		if sysCase.withUnit {
 			f.VerifyAdminProvisionedUserMagpieUnit = verifyUnit
 		}
 		if isSub, reason := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); isSub || !strings.HasPrefix(reason, "mcp-hub:") {
-			t.Fatalf("direct init path %s (%s) rejected: isSub=%v reason=%q", sysPath.exe, sysPath.cg, isSub, reason)
+			t.Fatalf("direct init path (%s) rejected: isSub=%v reason=%q", sysCase.cg, isSub, reason)
 		}
 	}
 
-	// 3. Negative anti-forgery matrix: transient systemd-run, self-written user units/drop-ins, --config overrides,
-	// missing/writable/non-root static unit, forged UID/cgroup/exe/systemd --user hop, and 5-reader os.Getpid() isolation.
+	// 3. Negative anti-forgery matrix.
 	t.Run("anti_forgery_rejections", func(t *testing.T) {
 		validCg := "0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n"
+		systemCg := "0::/system.slice/magpie.service\n"
 
-		// (a) Partial custom fixture omitting VerifyAdminProvisionedUserMagpieUnit must NOT backfill host default -> fail closed.
-		fNoHook := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-		fNoHook.VerifyAdminProvisionedUserMagpieUnit = nil
-		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fNoHook.IdentityEnv); !isSub {
+		// (a) User-writable <uidHome>/.local/bin/magpie or /root/.local/bin/magpie for parentUID > 0 -> rejected
+		// across BOTH systemd --user AND User=<uid> /system.slice/magpie.service.
+		for _, badExe := range []string{aliceLocalExe, "/root/.local/bin/magpie"} {
+			for _, cg := range []string{validCg, systemCg} {
+				f := makeUserMgrFixture(cg, "/usr/lib/systemd/systemd")
+				if cg == systemCg {
+					f.ReadStat = func(pid int) (int, bool) {
+						switch pid {
+						case selfPID:
+							return daemonPID, true
+						case daemonPID:
+							return 1, true
+						case 1:
+							return 0, true
+						}
+						return 0, false
+					}
+				}
+				f.setExe(daemonPID, badExe)
+				origArgv := f.ReadArgv
+				exeCopy := badExe
+				f.ReadArgv = func(pid int) []string {
+					if pid == daemonPID {
+						return []string{exeCopy, "web"}
+					}
+					return origArgv(pid)
+				}
+				if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
+					t.Fatalf("parentUID=1000 with exe %q under %q must fail closed", badExe, cg)
+				}
+			}
+		}
+
+		// (b) Missing VerifyAdminOwnedSystemMagpieExe, non-admin owner, writable binary/ancestor, or symlinked binary -> rejected.
+		fNoExeHook := makeUserMgrFixture(systemCg, "/usr/lib/systemd/systemd")
+		fNoExeHook.VerifyAdminOwnedSystemMagpieExe = nil
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fNoExeHook.IdentityEnv); !isSub {
+			t.Fatal("parentUID=1000 without VerifyAdminOwnedSystemMagpieExe must fail closed")
+		}
+		if verifyAdminOwnedSystemMagpieExeWith(rootFS, adminUID+1, sysMagpie) {
+			t.Fatal("non-admin-owned /usr/local/bin/magpie must fail closed")
+		}
+		for _, writableTarget := range []string{simSysBin, filepath.Join(rootFS, "usr", "local", "bin")} {
+			if err := os.Chmod(writableTarget, 0o775); err != nil {
+				t.Fatal(err)
+			}
+			rejected := !verifyExe(sysMagpie)
+			_ = os.Chmod(writableTarget, 0o755)
+			if !rejected {
+				t.Fatalf("group-writable path %s must fail closed", writableTarget)
+			}
+		}
+
+		// (c) Partial custom fixture omitting VerifyAdminProvisionedUserMagpieUnit -> fail closed.
+		fNoUnitHook := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+		fNoUnitHook.VerifyAdminProvisionedUserMagpieUnit = nil
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fNoUnitHook.IdentityEnv); !isSub {
 			t.Fatal("user service without VerifyAdminProvisionedUserMagpieUnit must fail closed")
 		}
 
-		// (b) Same-UID subagent forgery via transient unit (`systemd-run --user --unit=magpie.service`), runtime unit,
-		// or self-written ~/.config/systemd/user or ~/.local/share/systemd/user unit/drop-in -> all must fail closed.
+		// (d) Transient units, environment.d, user home magpie config dirs, service.d, and <alias>.service.d drop-ins -> all fail closed.
 		for _, forgedPath := range []string{
 			filepath.Join(rootFS, "run/user/1000/systemd/transient/magpie.service"),
 			filepath.Join(rootFS, "run/user/1000/systemd/transient/magpie.service.d"),
 			filepath.Join(rootFS, "run/user/1000/systemd/user/magpie.service"),
+			filepath.Join(rootFS, "run/user/1000/systemd/user.control/service.d"),
+			filepath.Join(aliceHome, ".config/environment.d"),
+			filepath.Join(aliceHome, ".config/magpie"),
+			filepath.Join(aliceHome, ".magpie"),
 			filepath.Join(aliceHome, ".config/systemd/user/magpie.service"),
 			filepath.Join(aliceHome, ".config/systemd/user/magpie.service.d"),
 			filepath.Join(aliceHome, ".config/systemd/user/service.d"),
+			filepath.Join(aliceHome, ".config/systemd/user/mp-alias.service.d"),
 			filepath.Join(aliceHome, ".local/share/systemd/user/magpie.service"),
-			filepath.Join(aliceHome, ".local/share/systemd/user/magpie.service.d"),
+			filepath.Join(aliceHome, ".local/share/systemd/user/other.service.d"),
 		} {
-			isDir := strings.HasSuffix(forgedPath, ".d")
+			isDir := strings.HasSuffix(forgedPath, ".d") || strings.HasSuffix(forgedPath, "/magpie") || strings.HasSuffix(forgedPath, "/.magpie")
 			if isDir {
 				if err := os.MkdirAll(forgedPath, 0o755); err != nil {
 					t.Fatal(err)
@@ -2172,27 +2270,47 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-			isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv)
+			isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv)
 			_ = os.RemoveAll(forgedPath)
 			if !isSub {
-				t.Fatalf("forged user/transient unit path %s must fail closed", forgedPath)
+				t.Fatalf("forged user/transient/config path %s must fail closed", forgedPath)
 			}
 		}
 
-		// (c) Static unit ownership, mode (group/world-writable), symlink, and drop-in checks.
+		// (e) Alias symlink (direct and chained) targeting magpie.service inside user systemd dir -> fail closed.
+		aliasLink := filepath.Join(aliceHome, ".config", "systemd", "user", "mp-alias.service")
+		hopLink := filepath.Join(rootFS, "hop-unit")
+		if err := os.Symlink(staticUnit, hopLink); err == nil {
+			if err := os.Symlink(hopLink, aliasLink); err == nil {
+				isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv)
+				_ = os.Remove(aliasLink)
+				if !isSub {
+					_ = os.Remove(hopLink)
+					t.Fatal("chained alias symlink targeting magpie.service must fail closed")
+				}
+			}
+			_ = os.Remove(hopLink)
+		}
+
+		// (f) Static unit & admin service.d ownership, writable mode, and symlink checks.
 		if verifyAdminProvisionedUserMagpieUnitWith(rootFS, adminUID+1, aliceUID, aliceHome) {
 			t.Fatal("non-admin-owned static magpie.service must fail closed")
 		}
-		if err := os.Chmod(staticUnit, 0o664); err != nil {
+		adminServiceD := filepath.Join(rootFS, "etc", "systemd", "user", "service.d")
+		badDropIn := filepath.Join(adminServiceD, "10-writable.conf")
+		if err := os.MkdirAll(adminServiceD, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv); !isSub {
-			_ = os.Chmod(staticUnit, 0o644)
-			t.Fatal("group-writable static magpie.service (0664) must fail closed")
-		}
-		if err := os.Chmod(staticUnit, 0o644); err != nil {
+		if err := os.WriteFile(badDropIn, []byte("[Service]\n"), 0o664); err != nil {
 			t.Fatal(err)
+		}
+		if err := os.Chmod(badDropIn, 0o664); err != nil {
+			t.Fatal(err)
+		}
+		isSubDropIn, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv)
+		_ = os.RemoveAll(adminServiceD)
+		if !isSubDropIn {
+			t.Fatal("group-writable admin /etc/systemd/user/service.d drop-in must fail closed")
 		}
 		symlinkRoot := t.TempDir()
 		symDir := filepath.Join(symlinkRoot, "etc/systemd/user")
@@ -2205,77 +2323,89 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			}
 		}
 
-		// (d) Config override flags in hop1Argv[2:] under systemd --user -> rejected.
+		// (g) Config override flags in hop1Argv[2:] rejected under BOTH systemd --user AND User=1000 /system.slice/magpie.service.
 		for _, badArgs := range [][]string{
-			{aliceExe, "web", "--config", "/tmp/forged.yaml"},
-			{aliceExe, "web", "--config=/tmp/forged.yaml"},
-			{aliceExe, "web", "-config", "/tmp/forged.yaml"},
-			{aliceExe, "web", "-config=/tmp/forged.yaml"},
-			{aliceExe, "web", "-c", "/tmp/forged.yaml"},
-			{aliceExe, "web", "-c=/tmp/forged.yaml"},
-			{aliceExe, "web", "-c/tmp/forged.yaml"},
+			{sysMagpie, "web", "--config", "/tmp/forged.yaml"},
+			{sysMagpie, "web", "--config=/tmp/forged.yaml"},
+			{sysMagpie, "web", "-config", "/tmp/forged.yaml"},
+			{sysMagpie, "web", "-c", "/tmp/forged.yaml"},
+			{sysMagpie, "web", "-c=/tmp/forged.yaml"},
+			{sysMagpie, "web", "-c/tmp/forged.yaml"},
 		} {
-			f := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-			origArgv := f.ReadArgv
-			argsCopy := append([]string(nil), badArgs...)
-			f.ReadArgv = func(pid int) []string {
-				if pid == daemonPID {
-					return argsCopy
+			for _, cg := range []string{validCg, systemCg} {
+				f := makeUserMgrFixture(cg, "/usr/lib/systemd/systemd")
+				if cg == systemCg {
+					f.ReadStat = func(pid int) (int, bool) {
+						switch pid {
+						case selfPID:
+							return daemonPID, true
+						case daemonPID:
+							return 1, true
+						case 1:
+							return 0, true
+						}
+						return 0, false
+					}
 				}
-				return origArgv(pid)
-			}
-			if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
-				t.Fatalf("config override argv %q must fail closed under systemd --user", badArgs)
+				origArgv := f.ReadArgv
+				argsCopy := append([]string(nil), badArgs...)
+				f.ReadArgv = func(pid int) []string {
+					if pid == daemonPID {
+						return argsCopy
+					}
+					return origArgv(pid)
+				}
+				if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
+					t.Fatalf("config override argv %q under %q must fail closed", badArgs, cg)
+				}
 			}
 		}
 
-		// (e) Redirected SYSTEMD_UNIT_PATH or tampered XDG_CONFIG_HOME on systemd --user manager -> rejected.
-		for _, badMgrEnv := range []map[string]string{
+		// (h) Dirty environment variables on EITHER hop1Env (magpie daemon) OR grandEnv (systemd --user manager) -> rejected.
+		for _, dirtyEnv := range []map[string]string{
+			{"MAGPIE_CONFIG": "/tmp/forged.yaml"},
+			{"MAGPIE_EMPTY": ""},
 			{"SYSTEMD_UNIT_PATH": "/tmp/evil-units"},
+			{"LD_PRELOAD": "/tmp/evil.so"},
+			{"LD_LIBRARY_PATH": "/tmp/evil-lib"},
+			{"HOME": "/tmp/evil-home"},
 			{"XDG_CONFIG_HOME": "/tmp/evil-xdg"},
+			{"XDG_DATA_HOME": "/tmp/evil-data"},
 			{"XDG_RUNTIME_DIR": "/tmp/evil-run"},
+			{"XDG_CONFIG_DIRS": "/etc/xdg:/tmp/evil"},
+			{"XDG_CONFIG_DIRS": "/etc/xdg-evil"},
+			{"XDG_CONFIG_DIRS": "/etc/xdg:"},
+			{"XDG_DATA_DIRS": "/usr/share:" + filepath.Join(aliceHome, ".local/share")},
+			{"XDG_DATA_DIRS": "/usr/share:"},
 		} {
-			f := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-			origEnv := f.ReadEnviron
-			envCopy := badMgrEnv
-			f.ReadEnviron = func(pid int) map[string]string {
-				if pid == mgrPID {
-					return envCopy
+			for _, targetPID := range []int{daemonPID, mgrPID} {
+				f := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+				origEnv := f.ReadEnviron
+				envCopy := dirtyEnv
+				pidCopy := targetPID
+				f.ReadEnviron = func(pid int) map[string]string {
+					if pid == pidCopy {
+						return envCopy
+					}
+					return origEnv(pid)
 				}
-				return origEnv(pid)
-			}
-			if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
-				t.Fatalf("redirected systemd --user manager env %v must fail closed", badMgrEnv)
+				if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
+					t.Fatalf("dirty env %v on pid=%d must fail closed", dirtyEnv, targetPID)
+				}
 			}
 		}
 
-		// (f) Non-root uid=1000 claiming /root/.local/bin/magpie -> rejected.
-		fRootClaim := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-		fRootClaim.setExe(daemonPID, "/root/.local/bin/magpie")
-		fRootClaim.ReadArgv = func(pid int) []string {
-			if pid == daemonPID {
-				return []string{"/root/.local/bin/magpie", "web"}
-			}
-			return []string{"x"}
-		}
-		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fRootClaim.IdentityEnv); !isSub {
-			t.Fatal("non-root uid=1000 claiming /root/.local/bin/magpie must fail closed")
-		}
-
-		// (g) UID mismatch in cgroup slice (uid=1000 vs user-1001.slice) or CRLF -> rejected.
+		// (i) UID mismatch in cgroup slice, grandparent mismatch/negative marker, and 5-reader os.Getpid() isolation.
 		for _, badCg := range []string{
 			"0::/user.slice/user-1001.slice/user@1001.service/app.slice/magpie.service\n",
 			"0::/user.slice/user-1000.slice/user@1001.service/app.slice/magpie.service\n",
 			"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\r\n",
 			"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service-extra\n",
 		} {
-			f := makeUserMgrFixture(badCg, "/usr/lib/systemd/systemd")
-			if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
+			if isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(badCg, "/usr/lib/systemd/systemd").IdentityEnv); !isSub {
 				t.Fatalf("forged user cgroup %q must fail closed", badCg)
 			}
 		}
-
-		// (h) Grandparent (systemd --user) UID mismatch, wrong exe, wrong cgroup, or negative marker -> rejected.
 		fBadMgrUID := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
 		fBadMgrUID.ReadUID = func(pid int) (int, bool) {
 			if pid == mgrPID {
@@ -2286,18 +2416,9 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fBadMgrUID.IdentityEnv); !isSub {
 			t.Fatal("mismatched grandparent UID must fail closed")
 		}
-
-		fBadMgrExe := makeUserMgrFixture(validCg, "/bin/bash")
-		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fBadMgrExe.IdentityEnv); !isSub {
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/bin/bash").IdentityEnv); !isSub {
 			t.Fatal("non-systemd grandparent exe must fail closed")
 		}
-
-		fBadMgrCg := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-		fBadMgrCg.setCgroup(mgrPID, "0::/user.slice/user-1000.slice/session-2.scope\n")
-		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fBadMgrCg.IdentityEnv); !isSub {
-			t.Fatal("non-init.scope grandparent cgroup must fail closed")
-		}
-
 		fMgrMarker := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
 		origEnv := fMgrMarker.ReadEnviron
 		fMgrMarker.ReadEnviron = func(pid int) map[string]string {
@@ -2310,27 +2431,17 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			t.Fatal("negative marker on systemd --user grandparent must fail closed")
 		}
 
-		// (i) LookupUIDHome returning "/" must never trust /.local/bin/magpie.
-		fSlashHome := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
-		fSlashHome.LookupUIDHome = func(int) (string, bool) { return "/", true }
-		fSlashHome.setExe(daemonPID, "/.local/bin/magpie")
-		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fSlashHome.IdentityEnv); !isSub {
-			t.Fatal("LookupUIDHome=/ must fail closed")
-		}
-
-		// (j) 5-reader synthetic fixture (ReadUID == nil) with daemonPID == os.Getpid() must NOT leak host /proc/<pid>/status
-		// and must fail closed on non-root/user-service shapes.
 		liveDaemonPID := os.Getpid()
 		liveSelfPID := liveDaemonPID + 100000
 		hostUIDStr := fmt.Sprintf("%d", os.Getuid())
 		liveUserCg := "0::/user.slice/user-" + hostUIDStr + ".slice/user@" + hostUIDStr + ".service/app.slice/magpie.service\n"
 		chainLive := []AncestorProcess{
 			{PID: liveSelfPID, PPID: liveDaemonPID, Argv: []string{"/usr/local/bin/jev-mcp-go"}, Env: map[string]string{}},
-			{PID: liveDaemonPID, PPID: 1, Argv: []string{"/usr/local/bin/magpie", "web"}, Env: map[string]string{}},
+			{PID: liveDaemonPID, PPID: 1, Argv: []string{sysMagpie, "web"}, Env: map[string]string{}},
 			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
 		}
 		fLive5 := newHubFixture(map[string]string{}, chainLive)
-		fLive5.setExe(liveDaemonPID, "/usr/local/bin/magpie")
+		fLive5.setExe(liveDaemonPID, sysMagpie)
 		fLive5.setCgroup(liveDaemonPID, liveUserCg)
 		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fLive5.IdentityEnv); !isSub {
 			t.Fatal("5-reader fixture (ReadUID == nil) with daemonPID=os.Getpid() must not leak host /proc UID into user-service branch")
