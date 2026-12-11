@@ -49,12 +49,16 @@ assert_file_not_exists() { # $1=path $2=label
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-# 非 /root/workspace/pi-extensions 检出路径下（如 GitHub Actions runner），
-# 将测试中隔离 registry 复制使用的旧绝对前缀映射为当前仓库根目录 $SCRIPT_DIR。
-if [ ! -e "$SCRIPT_DIR/extensions" ] || [ ! -d "/root/workspace/pi-extensions/extensions" ]; then
-  sed "s|/root/workspace/pi-extensions/|${SCRIPT_DIR}/|g" "$REGISTRY" > "$TMP_ROOT/registry.resolved.json"
-  REGISTRY="$TMP_ROOT/registry.resolved.json"
-fi
+# 测试夹具会将 install.sh 与 registry.json 单独拷入空临时目录（不含 extensions/ 源码树），
+# 因此将隔离测试夹具使用的 registry 副本中的仓内相对 sourcePath 锚定到 $SCRIPT_DIR。
+jq --arg root "$SCRIPT_DIR" '
+  .extensions |= map(
+    if (.authority.kind == "in-repo") and (.authority.sourcePath != null) and ((.authority.sourcePath | startswith("/")) | not) then
+      .authority.sourcePath = ($root + "/" + .authority.sourcePath)
+    else . end
+  )
+' "$REGISTRY" > "$TMP_ROOT/registry.resolved.json"
+REGISTRY="$TMP_ROOT/registry.resolved.json"
 
 # 从 registry 取一个 hosted 与 federated 扩展名/destFile
 hosted_name="$(jq -r '.extensions[] | select(.category=="hosted") | .name' "$REGISTRY" | head -n1)"
@@ -160,7 +164,7 @@ touch "$T3/go-cache-stats/go.mod"
 ln -s "$T3/go-cache-stats" "$T3/cache-stats"
 mkdir -p "$T3/federated"
 # registry 中 pi-cache-stats 上游脚本指向不存在路径
-sed 's|/root/workspace/pi-cache-stats/integrations/pi/install.sh|/nonexistent/install.sh|' "$REGISTRY" > "$T3/federated/registry.json"
+jq '(.extensions[] | select(.name=="pi-cache-stats") | .authority.installScript) = "/nonexistent/install.sh"' "$REGISTRY" > "$T3/federated/registry.json"
 cp "$INSTALL" "$T3/install.sh"
 out="$(cd "$T3" && bash ./install.sh --dest-dir "$T3" pi-cache-stats 2>&1)"
 assert_not_contains "$out" "WARN" "federated missing upstream but native Go → no WARN"
@@ -180,7 +184,7 @@ assert_contains "$t3line" "MISMATCH — missing (upstream script not found; nati
 # 无 go.mod 对照：federated 上游脚本缺失且无原生 Go → missing (upstream script not found)。
 T3N="$TMP_ROOT/t3n"
 mkdir -p "$T3N/federated"
-sed 's|/root/workspace/pi-cache-stats/integrations/pi/install.sh|/nonexistent/install.sh|' "$REGISTRY" > "$T3N/federated/registry.json"
+jq '(.extensions[] | select(.name=="pi-cache-stats") | .authority.installScript) = "/nonexistent/install.sh"' "$REGISTRY" > "$T3N/federated/registry.json"
 cp "$INSTALL" "$T3N/install.sh"
 out="$(cd "$T3N" && bash ./install.sh --list --dest-dir "$T3N" 2>&1)"
 t3nline="$(printf '%s\n' "$out" | grep '^pi-cache-stats')"

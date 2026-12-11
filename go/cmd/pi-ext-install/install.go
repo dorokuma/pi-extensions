@@ -213,7 +213,7 @@ func (a *app) installHosted(ext Extension) error {
 }
 
 func (a *app) installFederated(ext Extension) error {
-	script := ext.Authority.installScript()
+	script := resolveWorkspacePath(ext.Authority.installScript(), a.repoRoot)
 	envName := ext.Authority.installDestEnv()
 	if ext.DestFile == "" {
 		return a.fail("federated extension '%s' has no .destFile in registry", ext.Name)

@@ -62,11 +62,7 @@ func defaultHerdsmanHome() string {
 	if configured := strings.TrimSpace(os.Getenv("HERDSMAN_HOME")); configured != "" && filepath.IsAbs(configured) {
 		return configured
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		home = "/root"
-	}
-	return filepath.Join(home, defaultHomeName)
+	return filepath.Join(fallbackUserHomeDir(), defaultHomeName)
 }
 
 // warnWakeFilter mirrors the TS `warn` helper: the message carries the same

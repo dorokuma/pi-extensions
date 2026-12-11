@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-10
+
+### Changed
+
+- **Non-root kernel-verified Magpie Hub identity support** (`resolveMagpieHubParent` in `identity.go`): added optional `ReadUID` (`/proc/<pid>/status` `Uid:` real == effective >= 0) and `LookupUIDHome` (`os/user.LookupId` system account lookup, never `$HOME`) hooks on `IdentityEnv` without altering the 5-reader `hubReadersComplete` gate; allows `/usr/local/bin/magpie` as well as `<uidHome>/.local/bin/magpie` (with `hop1Argv[0] == exe`) and byte-exact cgroup v2 user service slices (`0::/user.slice/user-<uid>.slice/user@<uid>.service/{app.slice/,session.slice/,}magpie.service`) reaching PID 1 either directly or through the same-UID `systemd --user` manager (`init.scope`, `/usr/lib/systemd/systemd` or `/lib/systemd/systemd`, negative-marker audited).
+- **Dynamic user-home lazy schema directories in `cmd/jev-mcp`**: extracted `jevSchemaDirsForHome(home)` (`os.UserHomeDir()` falling back to `os/user.Current()`) so `<home>/.gemini/antigravity-cli/mcp/jev` is always targeted while `<home>/.agy-pro-home/.gemini/antigravity-cli/mcp/jev` is appended only when `<home>/.agy-pro-home` already exists.
+
 ## [0.5.2] - 2026-12-08
 
 ### Changed

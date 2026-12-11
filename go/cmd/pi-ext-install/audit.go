@@ -66,7 +66,7 @@ func (a *app) runAudit() int {
 
 		switch cat {
 		case "federated":
-			script := ext.Authority.installScript()
+			script := resolveWorkspacePath(ext.Authority.installScript(), a.repoRoot)
 			if script == "" || !pathExistsOrSymlink(script) {
 				fmt.Fprintf(a.stdout, "    └─ federated upstream install.sh: MISSING (%s)\n", script)
 			} else {

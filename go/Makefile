@@ -174,8 +174,13 @@ check: mod-guard fmt-check sdk-link vet build
 	@echo "OK: go check passed"
 
 install-test:
-	@if [ "$$(realpath -m "$(PIG_ISOLATED_DIR)")" = "$$(realpath -m "/root/.pi/agent")" ] || [ "$(PIG_ISOLATED_DIR)" = "/root/.pi/agent" ]; then \
-		echo "CRITICAL: Refusing to operate on production /root/.pi/agent!" >&2; \
+	@iso_norm="$$(realpath -m "$(PIG_ISOLATED_DIR)")"; \
+	root_pi_norm="$$(realpath -m "/root/.pi/agent")"; \
+	home_pi_norm=""; \
+	if [ -n "$(HOME)" ]; then home_pi_norm="$$(realpath -m "$(HOME)/.pi/agent")"; fi; \
+	if [ "$$iso_norm" = "$$root_pi_norm" ] || [ "$(PIG_ISOLATED_DIR)" = "/root/.pi/agent" ] || \
+	   { [ -n "$$home_pi_norm" ] && { [ "$$iso_norm" = "$$home_pi_norm" ] || [ "$(PIG_ISOLATED_DIR)" = "$(HOME)/.pi/agent" ]; }; }; then \
+		echo "CRITICAL: Refusing to operate on production ~/.pi/agent ($(PIG_ISOLATED_DIR))!" >&2; \
 		exit 1; \
 	fi
 	@if [ ! -d "$(PIG_ISOLATED_DIR)" ]; then \

@@ -2009,3 +2009,174 @@ func TestReadProcArgvPreservesEmptyArgsHelper(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
+	if uid, ok := parseProcStatusUID("Name:\tmagpie\nUid:\t1000\t1000\t1000\t1000\n"); !ok || uid != 1000 {
+		t.Fatalf("parseProcStatusUID valid = (%d, %v), want (1000, true)", uid, ok)
+	}
+	for _, bad := range []string{
+		"Uid:\t1000\t0\t0\t0\n",
+		"Uid:\t-1\t-1\t-1\t-1\n",
+		"Uid:\t1000\n",
+		"Name:\tno-uid\n",
+	} {
+		if uid, ok := parseProcStatusUID(bad); ok {
+			t.Fatalf("parseProcStatusUID(%q) = (%d, true), want false", bad, uid)
+		}
+	}
+	if uid, ok := readProcUID(os.Getpid()); !ok || uid != os.Getuid() {
+		t.Fatalf("readProcUID(self) = (%d, %v), want (%d, true)", uid, ok, os.Getuid())
+	}
+
+	const (
+		selfPID   = 100
+		daemonPID = 200
+		mgrPID    = 150
+		aliceUID  = 1000
+		aliceHome = "/home/alice"
+		aliceExe  = "/home/alice/.local/bin/magpie"
+	)
+
+	makeUserMgrFixture := func(unitCgroup, systemdExe string) *hubFixture {
+		chain := []AncestorProcess{
+			{PID: selfPID, PPID: daemonPID, Cmdline: "/home/alice/.local/bin/jev-mcp-go",
+				Argv: []string{"/home/alice/.local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: daemonPID, PPID: mgrPID, Cmdline: aliceExe + " web --addr 127.0.0.1:3426",
+				Argv: []string{aliceExe, "web", "--addr", "127.0.0.1:3426"}, Env: map[string]string{}},
+			{PID: mgrPID, PPID: 1, Cmdline: systemdExe + " --user",
+				Argv: []string{systemdExe, "--user"}, Env: map[string]string{}},
+			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+		}
+		// Poison $HOME in environment to verify it is never consulted as positive proof.
+		f := newHubFixture(map[string]string{"HOME": "/tmp/evil-forged-home"}, chain)
+		f.setExe(daemonPID, aliceExe)
+		f.setCgroup(daemonPID, unitCgroup)
+		f.setExe(mgrPID, systemdExe)
+		f.setCgroup(mgrPID, "0::/user.slice/user-1000.slice/user@1000.service/init.scope\n")
+		uids := map[int]int{selfPID: aliceUID, daemonPID: aliceUID, mgrPID: aliceUID}
+		f.ReadUID = func(pid int) (int, bool) {
+			u, ok := uids[pid]
+			return u, ok
+		}
+		f.LookupUIDHome = func(uid int) (string, bool) {
+			if uid == aliceUID {
+				return aliceHome, true
+			}
+			return "/home/other", true
+		}
+		return f
+	}
+
+	// 1. Positive: all three standard systemd --user cgroup v2 unit paths across both systemd exe locations.
+	for i, cg := range []string{
+		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n",
+		"0::/user.slice/user-1000.slice/user@1000.service/session.slice/magpie.service\n",
+		"0::/user.slice/user-1000.slice/user@1000.service/magpie.service\n",
+	} {
+		sysExe := "/usr/lib/systemd/systemd"
+		if i == 1 {
+			sysExe = "/lib/systemd/systemd"
+		}
+		f := makeUserMgrFixture(cg, sysExe)
+		if isSub, reason := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); isSub || !strings.HasPrefix(reason, "mcp-hub:") {
+			t.Fatalf("user service cg %q (%s) rejected: isSub=%v reason=%q", cg, sysExe, isSub, reason)
+		}
+	}
+
+	// 2. Positive: direct grandPID == 1 under user service AND /usr/local/bin/magpie under system service.
+	for _, sysPath := range []struct {
+		exe string
+		cg  string
+	}{
+		{aliceExe, "0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n"},
+		{"/usr/local/bin/magpie", "0::/system.slice/magpie.service\n"},
+	} {
+		chain := []AncestorProcess{
+			{PID: selfPID, PPID: daemonPID, Argv: []string{"/usr/local/bin/jev-mcp-go"}, Env: map[string]string{}},
+			{PID: daemonPID, PPID: 1, Argv: []string{sysPath.exe, "serve"}, Env: map[string]string{}},
+			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
+		}
+		f := newHubFixture(map[string]string{}, chain)
+		f.setExe(daemonPID, sysPath.exe)
+		f.setCgroup(daemonPID, sysPath.cg)
+		f.ReadUID = func(int) (int, bool) { return aliceUID, true }
+		f.LookupUIDHome = func(int) (string, bool) { return aliceHome, true }
+		if isSub, reason := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); isSub || !strings.HasPrefix(reason, "mcp-hub:") {
+			t.Fatalf("direct init path %s rejected: isSub=%v reason=%q", sysPath.exe, isSub, reason)
+		}
+	}
+
+	// 3. Negative anti-forgery matrix: every forged UID, cgroup, exe, argv[0], or systemd --user hop must fail closed.
+	t.Run("anti_forgery_rejections", func(t *testing.T) {
+		validCg := "0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n"
+
+		// (a) Non-root uid=1000 claiming /root/.local/bin/magpie -> rejected.
+		fRootClaim := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+		fRootClaim.setExe(daemonPID, "/root/.local/bin/magpie")
+		fRootClaim.ReadArgv = func(pid int) []string {
+			if pid == daemonPID {
+				return []string{"/root/.local/bin/magpie", "web"}
+			}
+			return []string{"x"}
+		}
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fRootClaim.IdentityEnv); !isSub {
+			t.Fatal("non-root uid=1000 claiming /root/.local/bin/magpie must fail closed")
+		}
+
+		// (b) UID mismatch in cgroup slice (uid=1000 vs user-1001.slice) or CRLF -> rejected.
+		for _, badCg := range []string{
+			"0::/user.slice/user-1001.slice/user@1001.service/app.slice/magpie.service\n",
+			"0::/user.slice/user-1000.slice/user@1001.service/app.slice/magpie.service\n",
+			"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\r\n",
+			"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service-extra\n",
+		} {
+			f := makeUserMgrFixture(badCg, "/usr/lib/systemd/systemd")
+			if isSub, _ := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); !isSub {
+				t.Fatalf("forged user cgroup %q must fail closed", badCg)
+			}
+		}
+
+		// (c) Grandparent (systemd --user) UID mismatch, wrong exe, wrong cgroup, or negative marker -> rejected.
+		fBadMgrUID := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+		fBadMgrUID.ReadUID = func(pid int) (int, bool) {
+			if pid == mgrPID {
+				return 0, true
+			}
+			return aliceUID, true
+		}
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fBadMgrUID.IdentityEnv); !isSub {
+			t.Fatal("mismatched grandparent UID must fail closed")
+		}
+
+		fBadMgrExe := makeUserMgrFixture(validCg, "/bin/bash")
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fBadMgrExe.IdentityEnv); !isSub {
+			t.Fatal("non-systemd grandparent exe must fail closed")
+		}
+
+		fBadMgrCg := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+		fBadMgrCg.setCgroup(mgrPID, "0::/user.slice/user-1000.slice/session-2.scope\n")
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fBadMgrCg.IdentityEnv); !isSub {
+			t.Fatal("non-init.scope grandparent cgroup must fail closed")
+		}
+
+		fMgrMarker := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+		origEnv := fMgrMarker.ReadEnviron
+		fMgrMarker.ReadEnviron = func(pid int) map[string]string {
+			if pid == mgrPID {
+				return map[string]string{"DISPATCH_ROLE": "worker"}
+			}
+			return origEnv(pid)
+		}
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fMgrMarker.IdentityEnv); !isSub {
+			t.Fatal("negative marker on systemd --user grandparent must fail closed")
+		}
+
+		// (d) LookupUIDHome returning "/" must never trust /.local/bin/magpie.
+		fSlashHome := makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd")
+		fSlashHome.LookupUIDHome = func(int) (string, bool) { return "/", true }
+		fSlashHome.setExe(daemonPID, "/.local/bin/magpie")
+		if isSub, _ := ResolveMCPAgentIdentityWithEnv(fSlashHome.IdentityEnv); !isSub {
+			t.Fatal("LookupUIDHome=/ must fail closed")
+		}
+	})
+}

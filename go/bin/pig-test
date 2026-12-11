@@ -1,5 +1,30 @@
 #!/bin/sh
 # Clear env vars that would redirect PiG away from the default home (~/.pig).
-# Trial isolation (/root/.pig-test) was dropped; bare pig now uses ~/.pig.
+# Trial isolation (~/.pig-test) was dropped; bare pig now uses ~/.pig.
 unset PIG_HOME PIG_CODING_AGENT_DIR PIG_CODING_AGENT_SESSION_DIR PIG_USE_PI_DIRS 2>/dev/null || true
-exec /root/.local/bin/pig "$@"
+
+resolve_pig_bin() {
+  if [ -n "${PIG_BIN:-}" ] && [ -x "$PIG_BIN" ]; then
+    printf '%s\n' "$PIG_BIN"
+    return 0
+  fi
+  if command -v pig >/dev/null 2>&1; then
+    command -v pig
+    return 0
+  fi
+  if [ -n "${HOME:-}" ] && [ -x "$HOME/.local/bin/pig" ]; then
+    printf '%s\n' "$HOME/.local/bin/pig"
+    return 0
+  fi
+  if [ -x "/usr/local/bin/pig" ]; then
+    printf '%s\n' "/usr/local/bin/pig"
+    return 0
+  fi
+  return 1
+}
+
+pig_bin="$(resolve_pig_bin)" || {
+  echo "pig-test FAILED: executable 'pig' not found (checked \$PIG_BIN, PATH, \$HOME/.local/bin/pig, /usr/local/bin/pig)" >&2
+  exit 127
+}
+exec "$pig_bin" "$@"

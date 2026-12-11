@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -40,6 +41,16 @@ func checkGoModDir(dir string) (string, bool) {
 	return dir, true
 }
 
+func (a *app) effectiveHome() string {
+	if h := strings.TrimSpace(a.getenv("HOME")); h != "" {
+		return h
+	}
+	if u, err := user.Current(); err == nil && u != nil && strings.TrimSpace(u.HomeDir) != "" {
+		return strings.TrimSpace(u.HomeDir)
+	}
+	return ""
+}
+
 func (a *app) isZeroNodeProtectedDest() bool {
 	if a.getenv("PI_EXT_ALLOW_ZERO_NODE_TS") == "1" {
 		return false
@@ -64,9 +75,12 @@ func (a *app) isZeroNodeProtectedDest() bool {
 		}
 	}
 	if a.reg != nil && a.reg.DefaultDestDir != "" {
-		if regPig, err := realpathMissing(a.reg.DefaultDestDir); err == nil && regPig != "" {
-			if destNorm == regPig {
-				return true
+		regDest := expandHome(a.reg.DefaultDestDir, a.effectiveHome())
+		if isAbsPath(regDest) {
+			if regPig, err := realpathMissing(regDest); err == nil && regPig != "" {
+				if destNorm == regPig {
+					return true
+				}
 			}
 		}
 	}
@@ -89,7 +103,7 @@ func statusOfWithRoot(ext Extension, destDir, repoRoot string) extStatus {
 
 	extExist := "present"
 	if cat == "federated" {
-		script := ext.Authority.installScript()
+		script := resolveWorkspacePath(ext.Authority.installScript(), repoRoot)
 		if script == "" || !pathExistsOrSymlink(script) {
 			extExist = "missing"
 		}
