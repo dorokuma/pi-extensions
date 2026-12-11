@@ -2040,18 +2040,23 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 	aliceHome := filepath.Join(rootFS, "home", "alice")
 	aliceLocalExe := filepath.Join(aliceHome, ".local", "bin", "magpie")
 
-	// Provision root-owned, non-writable simulated /usr/local/bin/magpie and ancestor chain.
+	// Provision root-owned, non-writable simulated /usr/local/bin/magpie, /var/lib/flatpak/exports/share,
+	// and /etc/magpie-xdg across their full ancestor directory chains.
 	simSysBin := filepath.Join(rootFS, "usr", "local", "bin", "magpie")
-	if err := os.MkdirAll(filepath.Dir(simSysBin), 0o755); err != nil {
-		t.Fatal(err)
+	simFlatpakShare := filepath.Join(rootFS, "var", "lib", "flatpak", "exports", "share")
+	simLockedXDG := filepath.Join(rootFS, "etc", "magpie-xdg")
+	for _, leafDir := range []string{filepath.Dir(simSysBin), simFlatpakShare, simLockedXDG} {
+		if err := os.MkdirAll(leafDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, d := range []string{
-		rootFS,
-		filepath.Join(rootFS, "usr"),
-		filepath.Join(rootFS, "usr", "local"),
-		filepath.Join(rootFS, "usr", "local", "bin"),
+	for _, relAnc := range []string{
+		"",
+		"usr", "usr/local", "usr/local/bin",
+		"var", "var/lib", "var/lib/flatpak", "var/lib/flatpak/exports", "var/lib/flatpak/exports/share",
+		"etc", "etc/magpie-xdg",
 	} {
-		if err := os.Chmod(d, 0o755); err != nil {
+		if err := os.Chmod(filepath.Join(rootFS, relAnc), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2062,7 +2067,9 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Provision root-owned, non-writable static /etc/systemd/user/magpie.service and an unrelated user unit.
+	// Provision root-owned, non-writable static /etc/systemd/user/magpie.service,
+	// live ~/.config/magpie/library.json (created by magpie at boot), benign
+	// ~/.config/environment.d/10-desktop.conf, and an unrelated user unit.
 	staticUnit := filepath.Join(rootFS, "etc", "systemd", "user", "magpie.service")
 	if err := os.MkdirAll(filepath.Dir(staticUnit), 0o755); err != nil {
 		t.Fatal(err)
@@ -2076,6 +2083,20 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 	if err := os.Chmod(staticUnit, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	liveMagpieLibrary := filepath.Join(aliceHome, ".config", "magpie", "library.json")
+	if err := os.MkdirAll(filepath.Dir(liveMagpieLibrary), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveMagpieLibrary, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	benignEnvConf := filepath.Join(aliceHome, ".config", "environment.d", "10-desktop.conf")
+	if err := os.MkdirAll(filepath.Dir(benignEnvConf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(benignEnvConf, []byte("# Omarchy Wayland desktop\n; IME & editor\nGTK_IM_MODULE=fcitx\nexport EDITOR=nvim\nMAGPIE_OMARCHY=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	unrelatedUserUnit := filepath.Join(aliceHome, ".config", "systemd", "user", "syncthing.service")
 	if err := os.MkdirAll(filepath.Dir(unrelatedUserUnit), 0o755); err != nil {
 		t.Fatal(err)
@@ -2086,6 +2107,9 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 
 	verifyExe := func(exe string) bool {
 		return verifyAdminOwnedSystemMagpieExeWith(rootFS, adminUID, exe)
+	}
+	verifyDir := func(dir string) bool {
+		return verifyAdminOwnedReadOnlyDirWith(rootFS, adminUID, dir)
 	}
 	verifyUnit := func(uid int, uidHome string) bool {
 		return verifyAdminProvisionedUserMagpieUnitWith(rootFS, adminUID, uid, uidHome)
@@ -2098,13 +2122,22 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			{PID: daemonPID, PPID: mgrPID, Cmdline: sysMagpie + " web --addr 127.0.0.1:3426",
 				Argv: []string{sysMagpie, "web", "--addr", "127.0.0.1:3426"},
 				Env: map[string]string{
-					"HOME":            aliceHome,
-					"XDG_CONFIG_DIRS": "/etc/xdg",
-					"XDG_DATA_DIRS":   "/usr/local/share:/usr/share",
+					"HOME":             aliceHome,
+					"MAGPIE_WEB_KEY":   "secret",
+					"MAGPIE_ADDR":      "127.0.0.1:8080",
+					"MAGPIE_ALLOW_IPS": "127.0.0.1",
+					"SYSTEMD_EXEC_PID": "200",
+					"XDG_CONFIG_DIRS":  "/etc/xdg",
+					"XDG_DATA_DIRS":    "/usr/local/share:/usr/share:/var/lib/flatpak/exports/share",
 				}},
 			{PID: mgrPID, PPID: 1, Cmdline: systemdExe + " --user",
 				Argv: []string{systemdExe, "--user"},
-				Env:  map[string]string{"HOME": aliceHome, "USER": "alice"}},
+				Env: map[string]string{
+					"HOME":             aliceHome,
+					"USER":             "alice",
+					"SYSTEMD_EXEC_PID": "150",
+					"XDG_DATA_DIRS":    "/usr/local/share:/usr/share:/var/lib/flatpak/exports/share",
+				}},
 			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
 		}
 		// Poison hop-0 caller $HOME and $XDG_RUNTIME_DIR to verify caller env never supplies positive proof.
@@ -2128,11 +2161,14 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			return "/home/other", true
 		}
 		f.VerifyAdminOwnedSystemMagpieExe = verifyExe
+		f.VerifyAdminOwnedReadOnlyDir = verifyDir
 		f.VerifyAdminProvisionedUserMagpieUnit = verifyUnit
 		return f
 	}
 
-	// 1. Positive: admin-provisioned root-owned /usr/local/bin/magpie + static user unit across all 3 cgroup v2 slices.
+	// 1. Positive: admin-provisioned root-owned /usr/local/bin/magpie + static user unit + live ~/.config/magpie/library.json
+	// + benign ~/.config/environment.d/10-desktop.conf + MAGPIE_WEB_KEY/MAGPIE_ADDR + root-owned flatpak XDG_DATA_DIRS
+	// + admin-locked XDG_CONFIG_HOME=/etc/magpie-xdg.
 	for i, cg := range []string{
 		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/magpie.service\n",
 		"0::/user.slice/user-1000.slice/user@1000.service/session.slice/magpie.service\n",
@@ -2143,6 +2179,19 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			sysExe = "/lib/systemd/systemd"
 		}
 		f := makeUserMgrFixture(cg, sysExe)
+		if i == 2 {
+			origEnv := f.ReadEnviron
+			f.ReadEnviron = func(pid int) map[string]string {
+				if pid == daemonPID {
+					return map[string]string{
+						"HOME":            aliceHome,
+						"XDG_CONFIG_HOME": "/etc/magpie-xdg",
+						"MAGPIE_WEB_KEY":  "secret",
+					}
+				}
+				return origEnv(pid)
+			}
+		}
 		if isSub, reason := ResolveMCPAgentIdentityWithEnv(f.IdentityEnv); isSub || !strings.HasPrefix(reason, "mcp-hub:") {
 			t.Fatalf("user service cg %q (%s) rejected: isSub=%v reason=%q", cg, sysExe, isSub, reason)
 		}
@@ -2159,7 +2208,8 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 	} {
 		chain := []AncestorProcess{
 			{PID: selfPID, PPID: daemonPID, Argv: []string{"/usr/local/bin/jev-mcp-go"}, Env: map[string]string{}},
-			{PID: daemonPID, PPID: 1, Argv: []string{sysMagpie, "serve"}, Env: map[string]string{"HOME": aliceHome}},
+			{PID: daemonPID, PPID: 1, Argv: []string{sysMagpie, "serve"},
+				Env: map[string]string{"HOME": aliceHome, "MAGPIE_WEB_KEY": "secret"}},
 			{PID: 1, PPID: 0, Cmdline: "/sbin/init"},
 		}
 		f := newHubFixture(map[string]string{}, chain)
@@ -2168,6 +2218,7 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 		f.ReadUID = func(int) (int, bool) { return aliceUID, true }
 		f.LookupUIDHome = func(int) (string, bool) { return aliceHome, true }
 		f.VerifyAdminOwnedSystemMagpieExe = verifyExe
+		f.VerifyAdminOwnedReadOnlyDir = verifyDir
 		if sysCase.withUnit {
 			f.VerifyAdminProvisionedUserMagpieUnit = verifyUnit
 		}
@@ -2241,15 +2292,12 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			t.Fatal("user service without VerifyAdminProvisionedUserMagpieUnit must fail closed")
 		}
 
-		// (d) Transient units, environment.d, user home magpie config dirs, service.d, and <alias>.service.d drop-ins -> all fail closed.
+		// (d) Transient units, service.d, and <alias>.service.d drop-ins -> all fail closed.
 		for _, forgedPath := range []string{
 			filepath.Join(rootFS, "run/user/1000/systemd/transient/magpie.service"),
 			filepath.Join(rootFS, "run/user/1000/systemd/transient/magpie.service.d"),
 			filepath.Join(rootFS, "run/user/1000/systemd/user/magpie.service"),
 			filepath.Join(rootFS, "run/user/1000/systemd/user.control/service.d"),
-			filepath.Join(aliceHome, ".config/environment.d"),
-			filepath.Join(aliceHome, ".config/magpie"),
-			filepath.Join(aliceHome, ".magpie"),
 			filepath.Join(aliceHome, ".config/systemd/user/magpie.service"),
 			filepath.Join(aliceHome, ".config/systemd/user/magpie.service.d"),
 			filepath.Join(aliceHome, ".config/systemd/user/service.d"),
@@ -2257,7 +2305,7 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			filepath.Join(aliceHome, ".local/share/systemd/user/magpie.service"),
 			filepath.Join(aliceHome, ".local/share/systemd/user/other.service.d"),
 		} {
-			isDir := strings.HasSuffix(forgedPath, ".d") || strings.HasSuffix(forgedPath, "/magpie") || strings.HasSuffix(forgedPath, "/.magpie")
+			isDir := strings.HasSuffix(forgedPath, ".d")
 			if isDir {
 				if err := os.MkdirAll(forgedPath, 0o755); err != nil {
 					t.Fatal(err)
@@ -2273,7 +2321,43 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv)
 			_ = os.RemoveAll(forgedPath)
 			if !isSub {
-				t.Fatalf("forged user/transient/config path %s must fail closed", forgedPath)
+				t.Fatalf("forged user/transient unit path %s must fail closed", forgedPath)
+			}
+		}
+
+		// (d2) ~/.config/environment.d/*.conf sensitive keys, malformed lines, CR smuggling, and symlink .conf -> fail closed.
+		evilConf := filepath.Join(aliceHome, ".config", "environment.d", "99-override.conf")
+		for _, badConfBody := range []string{
+			"XDG_CONFIG_DIRS=/tmp/evil\n",
+			"XDG_DATA_HOME=/tmp/evil\n",
+			"XDG_RUNTIME_DIR=/tmp/evil\n",
+			"HOME=/tmp/evil\n",
+			"APPDIR=/usr/local\n",
+			"APPIMAGE=/tmp/magpie.AppImage\n",
+			"export MAGPIE_CONFIG=/tmp/forged.yaml\n",
+			"MAGPIE_BIN_DIR=/tmp\n",
+			"MAGPIE_EXECUTABLE=/tmp/magpie\n",
+			"LD_PRELOAD=/tmp/evil.so\n",
+			"SYSTEMD_UNIT_PATH=/tmp/units\n",
+			"GTK_IM_MODULE=fcitx\rAPPDIR=/usr/local\n",
+			"APP\\\nDIR=/usr/local\n",
+			"malformed line without equals\n",
+		} {
+			if err := os.WriteFile(evilConf, []byte(badConfBody), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv)
+			_ = os.Remove(evilConf)
+			if !isSub {
+				t.Fatalf("environment.d payload %q must fail closed", badConfBody)
+			}
+		}
+		evilLinkConf := filepath.Join(aliceHome, ".config", "environment.d", "99-link.conf")
+		if err := os.Symlink(benignEnvConf, evilLinkConf); err == nil {
+			isSub, _ := ResolveMCPAgentIdentityWithEnv(makeUserMgrFixture(validCg, "/usr/lib/systemd/systemd").IdentityEnv)
+			_ = os.Remove(evilLinkConf)
+			if !isSub {
+				t.Fatal("symlinked .conf in ~/.config/environment.d must fail closed")
 			}
 		}
 
@@ -2361,21 +2445,39 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 			}
 		}
 
-		// (h) Dirty environment variables on EITHER hop1Env (magpie daemon) OR grandEnv (systemd --user manager) -> rejected.
+		// (h) Dirty environment variables on EITHER hop1Env (magpie daemon) OR grandEnv (systemd --user manager) -> rejected,
+		// including APPIMAGE/APPDIR, MAGPIE_EXECUTABLE/MAGPIE_BIN_DIR/MAGPIE_CONFIG*, and user-writable XDG_DATA_DIRS/XDG_CONFIG_DIRS.
+		writableShare := filepath.Join(rootFS, "var", "writable-share")
+		if err := os.MkdirAll(writableShare, 0o775); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(writableShare, 0o775); err != nil {
+			t.Fatal(err)
+		}
 		for _, dirtyEnv := range []map[string]string{
+			{"APPIMAGE": "/tmp/magpie.AppImage"},
+			{"APPDIR": "/usr/local"},
+			{"APPDIR": ""},
+			{"MAGPIE_EXECUTABLE": "/tmp/magpie"},
+			{"MAGPIE_BIN_DIR": "/tmp"},
 			{"MAGPIE_CONFIG": "/tmp/forged.yaml"},
-			{"MAGPIE_EMPTY": ""},
+			{"MAGPIE_CONFIG_DIR": ""},
+			{"MAGPIE_HOME": "/tmp"},
+			{"MAGPIE_DATA_DIR": "/tmp"},
 			{"SYSTEMD_UNIT_PATH": "/tmp/evil-units"},
+			{"SYSTEMD_EXEC_PID": "not-a-pid"},
 			{"LD_PRELOAD": "/tmp/evil.so"},
 			{"LD_LIBRARY_PATH": "/tmp/evil-lib"},
 			{"HOME": "/tmp/evil-home"},
 			{"XDG_CONFIG_HOME": "/tmp/evil-xdg"},
+			{"XDG_CONFIG_HOME": "/var/writable-share"},
 			{"XDG_DATA_HOME": "/tmp/evil-data"},
 			{"XDG_RUNTIME_DIR": "/tmp/evil-run"},
-			{"XDG_CONFIG_DIRS": "/etc/xdg:/tmp/evil"},
+			{"XDG_CONFIG_DIRS": "/etc/xdg:/var/writable-share"},
 			{"XDG_CONFIG_DIRS": "/etc/xdg-evil"},
 			{"XDG_CONFIG_DIRS": "/etc/xdg:"},
 			{"XDG_DATA_DIRS": "/usr/share:" + filepath.Join(aliceHome, ".local/share")},
+			{"XDG_DATA_DIRS": "/usr/share:/var/writable-share"},
 			{"XDG_DATA_DIRS": "/usr/share:"},
 		} {
 			for _, targetPID := range []int{daemonPID, mgrPID} {
