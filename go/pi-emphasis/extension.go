@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Version is the Go port's SemVer release.

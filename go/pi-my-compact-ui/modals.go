@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // This file ports src/modals.ts (L1563-2080): the detail modal and the

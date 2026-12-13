@@ -23,7 +23,7 @@ jobs:
         run: command -v jq >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y jq)
 
       - name: Run installer gate (make install-check)
-        # Go extension builds resolve github.com/MichaelKinsy/PiG/extensions/sdk
+        # Go extension builds resolve github.com/Pi-in-Go/PiG/extensions/sdk
         # via a local symlink to $PIG_HOME/state/pigsdk/sdk-* staged by PiG;
         # full `make check` runs locally on hosts with PiG installed.
         run: make install-check

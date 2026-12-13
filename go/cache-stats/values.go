@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"sort"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // The SDK hands extension handlers decoded `map[string]any` payloads: a Go map

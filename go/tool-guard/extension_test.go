@@ -15,7 +15,7 @@ import (
 	"time"
 	"unsafe"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // mockToolManager tracks invocations of SetActiveTools for testing setter semantics.

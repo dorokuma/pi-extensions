@@ -124,7 +124,7 @@ make -C go sdk-link
 go -C go/jev-gate/cmd/jev-mcp build -o ../../../bin/jev-mcp-go .
 ```
 
-原生 Go 扩展基于 `github.com/MichaelKinsy/PiG/extensions/sdk` 构建。执行 `make -C go sdk-link` 会将 `${PIG_HOME:-~/.pig}/state/pigsdk/sdk-*` 下最新的 SDK 链接到 `go/pigsdk`；`make -C go mod-guard` 则负责检查各模块未违规篡改 PiG 运行时的 SDK 路径。
+原生 Go 扩展基于 `github.com/Pi-in-Go/PiG/extensions/sdk` 构建。执行 `make -C go sdk-link` 会将 `${PIG_HOME:-~/.pig}/state/pigsdk/sdk-*` 下最新的 SDK 链接到 `go/pigsdk`；`make -C go mod-guard` 则负责检查各模块未违规篡改 PiG 运行时的 SDK 路径。
 
 在仓库根目录通过 [`Makefile`](Makefile) 运行完整的安装器测试与 Go 全模块检查：
 

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // This file covers src/thinking.ts (L1112-1165), src/streaming-tools.ts

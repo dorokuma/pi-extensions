@@ -10,7 +10,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func TestToolRegistration(t *testing.T) {

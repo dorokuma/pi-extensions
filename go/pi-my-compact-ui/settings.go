@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // This file ports src/settings.ts (L2084-2191): the CONFIG_KEYS table, the

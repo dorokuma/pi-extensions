@@ -33,7 +33,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // CodeSpanRange represents a [Start, End) byte range for inline code spans.

@@ -15,7 +15,7 @@ package rpivaskuserquestion
 import (
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // QuestionnaireSessionConfig is the session's construction-time config.

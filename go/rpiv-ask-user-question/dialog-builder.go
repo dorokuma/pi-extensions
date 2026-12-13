@@ -4,7 +4,7 @@ package rpivaskuserquestion
 // scroll partition.
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // MinScrollRowsWithPinnedHeading is how many rows the scroll window must keep

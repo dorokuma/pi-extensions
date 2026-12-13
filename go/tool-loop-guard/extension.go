@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 const (
@@ -35,6 +35,10 @@ var (
 	reTmpFileToken  = regexp.MustCompile(`(^|[^A-Za-z0-9._/-])(/tmp/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*|/?(?:(?:\.{1,2}|[A-Za-z0-9._-]+)/)*(?i:(?:dbg|tmp|probe|temp|scratch)[_-]?\d+[A-Za-z0-9._-]*))`)
 	reHexToken      = regexp.MustCompile(`\b[0-9a-fA-F]{7,64}\b`)
 	reIntToken      = regexp.MustCompile(`\b\d+\b`)
+
+	reReadPathArg   = regexp.MustCompile(`(?:^|[{,\s])["']?(?:path|file_?[Pp]ath)["']?\s*:\s*["']([^"']+)["']`)
+	reReadOffsetArg = regexp.MustCompile(`(?:^|[{,\s])["']?(?:offset|start(?:_?[Ll]ine)?)["']?\s*:\s*["']?(\d+)["']?`)
+	reReadLimitArg  = regexp.MustCompile(`(?:^|[{,\s])["']?limit["']?\s*:\s*["']?(\d+)["']?`)
 )
 
 type guardConfig struct {
@@ -58,8 +62,17 @@ type exactSig struct {
 }
 
 type skeletonSig struct {
-	tool string
-	hash [32]byte
+	tool  string
+	hash  [32]byte
+	epoch uint64
+}
+
+// readPageRecord tracks the latest pure tools.read pagination page of one path.
+type readPageRecord struct {
+	path     string
+	offset   int
+	limit    int
+	hasLimit bool
 }
 
 type skeletonSlot struct {
@@ -77,6 +90,7 @@ type sessionState struct {
 	consecutiveCount int
 	exactWindow      []exactSig
 	skeletonWindow   []skeletonSlot
+	lastReadPages    map[string]readPageRecord
 }
 
 type loopGuard struct {
@@ -260,6 +274,175 @@ func extractSkeletonSource(toolKey string, input map[string]any) (string, bool) 
 	}
 }
 
+// skipJSNonCode skips a quoted string or comment starting at start. It returns
+// start unchanged for code, allowing tool and parenthesis scanners to share the
+// same lexical boundaries. Backtick literals are skipped as a whole.
+func skipJSNonCode(code string, start int) int {
+	switch code[start] {
+	case '\'', '"', '`':
+		quote := code[start]
+		for i := start + 1; i < len(code); i++ {
+			if code[i] == '\\' {
+				i++
+			} else if code[i] == quote {
+				return i + 1
+			}
+		}
+		return len(code)
+	case '/':
+		if start+1 < len(code) {
+			switch code[start+1] {
+			case '/':
+				if end := strings.IndexAny(code[start+2:], "\r\n"); end >= 0 {
+					return start + 2 + end
+				}
+				return len(code)
+			case '*':
+				if end := strings.Index(code[start+2:], "*/"); end >= 0 {
+					return start + 2 + end + 2
+				}
+				return len(code)
+			}
+		}
+	}
+	return start
+}
+
+func isJSIdentifierByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' ||
+		c >= '0' && c <= '9' || c == '_' || c == '$' || c >= 0x80
+}
+
+func skipJSTrivia(code string, start int) int {
+	for start < len(code) {
+		if strings.ContainsRune(" \t\r\n\v\f", rune(code[start])) {
+			start++
+			continue
+		}
+		if code[start] == '/' {
+			if next := skipJSNonCode(code, start); next > start {
+				start = next
+				continue
+			}
+		}
+		break
+	}
+	return start
+}
+
+// findCallArgSpan returns the argument text between balanced call parentheses.
+// Comments and string literals cannot alter the parenthesis depth.
+func findCallArgSpan(code string, openIdx int) (string, bool) {
+	depth := 0
+	for i := openIdx; i < len(code); i++ {
+		if next := skipJSNonCode(code, i); next > i {
+			i = next - 1
+			continue
+		}
+		switch code[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return code[openIdx+1 : i], true
+			}
+		}
+	}
+	return "", false
+}
+
+func parseReadPageArgs(argsText string) (readPageRecord, bool) {
+	pathM := reReadPathArg.FindStringSubmatch(argsText)
+	if pathM == nil {
+		return readPageRecord{}, false
+	}
+	offsetM := reReadOffsetArg.FindStringSubmatch(argsText)
+	if offsetM == nil {
+		return readPageRecord{}, false
+	}
+	offset, err := strconv.Atoi(offsetM[1])
+	if err != nil || offset <= 0 {
+		return readPageRecord{}, false
+	}
+	rec := readPageRecord{path: pathM[1], offset: offset}
+	if limitM := reReadLimitArg.FindStringSubmatch(argsText); limitM != nil {
+		if n, lerr := strconv.Atoi(limitM[1]); lerr == nil && n > 0 {
+			rec.limit = n
+			rec.hasLimit = true
+		}
+	}
+	return rec, true
+}
+
+// backtickHasTemplateInterpolation reports whether the backtick literal
+// starting at start contains an unescaped ${ interpolation expression.
+// Escapes (\\ and \`) are skipped; the literal ends at its closing backtick.
+func backtickHasTemplateInterpolation(code string, start int) bool {
+	for i := start + 1; i < len(code); i++ {
+		switch code[i] {
+		case '\\':
+			i++
+		case '$':
+			if i+1 < len(code) && code[i+1] == '{' {
+				return true
+			}
+		case '`':
+			return false
+		}
+	}
+	return false
+}
+
+// extractCodemodeReadPaging collects valid pages from a script whose tool
+// accesses are exclusively tools.read(...). Comments and quoted strings are
+// ignored; computed, optional and other tool accesses invalidate all pages.
+// Backtick literals containing template interpolation (${...}) may hide
+// arbitrary expressions, so they invalidate all pages conservatively.
+func extractCodemodeReadPaging(code string) []readPageRecord {
+	var pages []readPageRecord
+	for i := 0; i < len(code); {
+		if code[i] == '`' && backtickHasTemplateInterpolation(code, i) {
+			return nil
+		}
+		if next := skipJSNonCode(code, i); next > i {
+			i = next
+			continue
+		}
+		if !isJSIdentifierByte(code[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(code) && isJSIdentifierByte(code[i]) {
+			i++
+		}
+		if code[start:i] != "tools" {
+			continue
+		}
+		j := skipJSTrivia(code, i)
+		if j >= len(code) || code[j] != '.' {
+			return nil
+		}
+		j = skipJSTrivia(code, j+1)
+		if !strings.HasPrefix(code[j:], "read") {
+			return nil
+		}
+		j = skipJSTrivia(code, j+len("read"))
+		if j >= len(code) || code[j] != '(' {
+			return nil
+		}
+		argsText, ok := findCallArgSpan(code, j)
+		if !ok {
+			return nil
+		}
+		if page, ok := parseReadPageArgs(argsText); ok {
+			pages = append(pages, page)
+		}
+	}
+	return pages
+}
+
 func normalizeSkeleton(raw string) (string, bool) {
 	s := reTmpFileToken.ReplaceAllString(raw, "${1}<TMPFILE>")
 	s = reHexToken.ReplaceAllString(s, "<HEX>")
@@ -275,7 +458,7 @@ func normalizeSkeleton(raw string) (string, bool) {
 	return s, true
 }
 
-func buildSkeletonSlot(toolKey string, input map[string]any) skeletonSlot {
+func buildSkeletonSlot(toolKey string, input map[string]any, epoch uint64) skeletonSlot {
 	src, ok := extractSkeletonSource(toolKey, input)
 	if !ok {
 		return skeletonSlot{}
@@ -286,7 +469,7 @@ func buildSkeletonSlot(toolKey string, input map[string]any) skeletonSlot {
 	}
 	return skeletonSlot{
 		valid: true,
-		sig:   skeletonSig{tool: toolKey, hash: sha256.Sum256([]byte(norm))},
+		sig:   skeletonSig{tool: toolKey, hash: sha256.Sum256([]byte(norm)), epoch: epoch},
 	}
 }
 
@@ -339,7 +522,10 @@ func (s *sessionState) advanceExact(exact exactSig) {
 	s.consecutiveCount = 1
 }
 
-func (s *sessionState) advanceWriteEpoch(toolKey string, argsHash [32]byte) {
+func (s *sessionState) advanceWriteEpoch(toolKey string, input map[string]any, argsHash [32]byte) {
+	if toolKey == "write" && isTempWriteTarget(firstNonEmptyField(input, "path", "file_path", "filePath")) {
+		return
+	}
 	if !isDeterministicWriteTool(toolKey) {
 		return
 	}
@@ -349,6 +535,62 @@ func (s *sessionState) advanceWriteEpoch(toolKey string, argsHash [32]byte) {
 		s.lastWrite = ws
 		s.mutationEpoch++
 	}
+}
+
+// handleCodemodeReadPaging tracks per-path read pagination for pure tools.read
+// codemode scripts and reports whether the current call is a legitimate page
+// jump that must skip the Detector 3 skeleton count. Fine-grained offsets on the
+// same path (|delta| < minStep) are NOT exempted, so fake-pagination loops still
+// trip Detector 3; repeat/ping-pong pages remain covered by Detectors 1/2.
+func (s *sessionState) handleCodemodeReadPaging(input map[string]any) bool {
+	code := firstNonEmptyField(input, "code", "script")
+	if code == "" {
+		return false
+	}
+	pages := extractCodemodeReadPaging(code)
+	// Merge same-path pages first, keeping the largest offset as the
+	// representative page, so a second read in the same script is never
+	// compared against the first read's write-back value (fake delta).
+	merged := make(map[string]readPageRecord, len(pages))
+	for _, page := range pages {
+		if prev, ok := merged[page.path]; !ok || page.offset > prev.offset {
+			merged[page.path] = page
+		}
+	}
+	exempt := false
+	for pagePath, page := range merged {
+		prev, seen := s.lastReadPages[pagePath]
+		minStep := 20
+		if page.hasLimit {
+			half := page.limit / 2
+			if half > 100 {
+				half = 100
+			}
+			if half > minStep {
+				minStep = half
+			}
+		}
+		if seen {
+			delta := page.offset - prev.offset
+			if delta < 0 {
+				delta = -delta
+			}
+			if delta >= minStep {
+				exempt = true
+			}
+		}
+	}
+	for pagePath, page := range merged {
+		s.lastReadPages[pagePath] = page
+	}
+	return exempt
+}
+
+// recordNested handles a nested child tool event (parentToolCallId set): it may
+// advance the write epoch for deterministic writes, but never touches the
+// top-level exact/skeleton windows or the consecutive counter.
+func (s *sessionState) recordNested(toolKey string, input map[string]any, argsHash [32]byte) {
+	s.advanceWriteEpoch(toolKey, input, argsHash)
 }
 
 func (s *sessionState) recordAndCheck(toolName, toolKey string, input map[string]any, rawInput any, cfg guardConfig) (bool, string) {
@@ -363,7 +605,14 @@ func (s *sessionState) recordAndCheck(toolName, toolKey string, input map[string
 	var windowHits int
 	s.exactWindow, windowHits = pushAndCountExact(s.exactWindow, exact, cfg.windowSize)
 
-	skelSlot := buildSkeletonSlot(toolKey, input)
+	skelEpoch := uint64(0)
+	if !isDeterministicWriteTool(toolKey) {
+		skelEpoch = s.mutationEpoch
+	}
+	skelSlot := buildSkeletonSlot(toolKey, input, skelEpoch)
+	if toolKey == "codemode" && s.handleCodemodeReadPaging(input) {
+		skelSlot = skeletonSlot{}
+	}
 	var skelHits int
 	s.skeletonWindow, skelHits = pushAndCountSkeleton(s.skeletonWindow, skelSlot, cfg.skeletonWindow)
 
@@ -380,7 +629,7 @@ func (s *sessionState) recordAndCheck(toolName, toolKey string, input map[string
 		return true, formatBlockReason(toolName, detail)
 	}
 
-	s.advanceWriteEpoch(toolKey, argsHash)
+	s.advanceWriteEpoch(toolKey, input, argsHash)
 	return false, ""
 }
 
@@ -401,7 +650,7 @@ func (g *loopGuard) getOrCreateSession(key string) *sessionState {
 		}
 		delete(g.sessions, oldestKey)
 	}
-	s := &sessionState{lastTouch: g.seq}
+	s := &sessionState{lastTouch: g.seq, lastReadPages: make(map[string]readPageRecord)}
 	g.sessions[key] = s
 	return s
 }
@@ -434,7 +683,13 @@ func (g *loopGuard) handleToolCall(_ sdk.Context, data map[string]any) (any, err
 
 	g.mu.Lock()
 	st := g.getOrCreateSession(sessionKey)
-	blocked, reason := st.recordAndCheck(toolName, toolKey, inputMap, rawInput, cfg)
+	var blocked bool
+	var reason string
+	if firstNonEmptyField(data, "parentToolCallId", "parentToolCallID") != "" {
+		st.recordNested(toolKey, inputMap, canonicalArgsHash(rawInput))
+	} else {
+		blocked, reason = st.recordAndCheck(toolName, toolKey, inputMap, rawInput, cfg)
+	}
 	g.mu.Unlock()
 
 	if !blocked {

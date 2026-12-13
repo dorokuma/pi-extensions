@@ -24,7 +24,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // watchdog is how long a regression case waits for something that used to hang

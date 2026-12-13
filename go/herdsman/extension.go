@@ -25,7 +25,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/MichaelKinsy/PiG/extensions/sdk/json"
+	"github.com/Pi-in-Go/PiG/extensions/sdk/json"
 )
 
 // Constants and exported knobs mirroring the TS module.

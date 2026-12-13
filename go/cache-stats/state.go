@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // This file ports the per-instance state of cache-stats.ts (TS L320-420 and

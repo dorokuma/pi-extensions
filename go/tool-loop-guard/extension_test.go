@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 func clearLoopEnv(t *testing.T) {
@@ -217,6 +217,9 @@ func TestDetector3_SkeletonIncrementingScriptsAndSourceSafety(t *testing.T) {
 			},
 		})
 		assertBlocked(t, res, err, i == 6, "骨架归一化递增脚本复读")
+		if gTmpWrite.sessions[defaultSessionKey].mutationEpoch != 0 {
+			t.Fatal("temporary writes must not advance mutationEpoch")
+		}
 	}
 
 	gCodemode := newLoopGuard()
@@ -383,6 +386,241 @@ func TestSessionEvictionAndSDKWireLifecycleReset(t *testing.T) {
 	}
 }
 
+func TestCodemodePureReadPagingRegression(t *testing.T) {
+	clearLoopEnv(t)
+
+	// 1) Legitimate 8-page codemode tools.read pagination (step 50, limit 50) with
+	//    nested parentToolCallId read events emitted alongside: must never trigger.
+	g := newLoopGuard()
+	for page := 0; page < 8; page++ {
+		offset := page*50 + 1
+		res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName": "codemode",
+			"input": map[string]any{"code": fmt.Sprintf(
+				"const chunk = await tools.read({ path: 'big.log', offset: %d, limit: 50 }); return chunk;", offset)},
+		})
+		assertBlocked(t, res, err, false, "")
+		nested, nerr := g.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName":         "read",
+			"input":            map[string]any{"path": "big.log", "offset": offset, "limit": 50},
+			"parentToolCallId": "tc-outer",
+		})
+		assertBlocked(t, nested, nerr, false, "")
+	}
+
+	// 2) Identical codemode script repeated: Detector 1 blocks on the 3rd call.
+	gExact := newLoopGuard()
+	sameCode := "const chunk = await tools.read({ path: 'same.log', offset: 1, limit: 50 }); return chunk;"
+	for i := 1; i <= 3; i++ {
+		res, err := gExact.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName": "codemode",
+			"input":    map[string]any{"code": sameCode},
+		})
+		assertBlocked(t, res, err, i == 3, "连续精确复读")
+	}
+
+	// 3) A/B ping-pong pages: Detector 2 blocks on the 4th occurrence of page A.
+	gPing := newLoopGuard()
+	pingCode := func(offset int) string {
+		return fmt.Sprintf("const chunk = await tools.read({ path: 'ping.log', offset: %d, limit: 50 }); return chunk;", offset)
+	}
+	for i := 1; i <= 3; i++ {
+		for _, offset := range []int{1, 51} {
+			res, err := gPing.handleToolCall(sdk.Context{}, map[string]any{
+				"toolName": "codemode",
+				"input":    map[string]any{"code": pingCode(offset)},
+			})
+			assertBlocked(t, res, err, false, "")
+		}
+	}
+	res, err := gPing.handleToolCall(sdk.Context{}, map[string]any{
+		"toolName": "codemode",
+		"input":    map[string]any{"code": pingCode(1)},
+	})
+	assertBlocked(t, res, err, true, "滑窗周期/乒乓复读")
+
+	// 4) Fine-grained fake pagination on one path (offset 1..6, limit 200): Detector 3 blocks on the 6th call.
+	gFake := newLoopGuard()
+	for i := 1; i <= 6; i++ {
+		res, err := gFake.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName": "codemode",
+			"input": map[string]any{"code": fmt.Sprintf(
+				"const chunk = await tools.read({ path: 'fake.log', offset: %d, limit: 200 }); return chunk;", i)},
+		})
+		assertBlocked(t, res, err, i == 6, "骨架归一化递增脚本复读")
+	}
+
+	// 5) After a real edit advances mutationEpoch, re-running similar read-only
+	//    verification scripts must not stack with pre-edit skeletons.
+	gEpoch := newLoopGuard()
+	for i := 1; i <= 5; i++ {
+		res, err := gEpoch.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName": "codemode",
+			"input": map[string]any{"code": fmt.Sprintf(
+				"const items = await tools.grep({ pattern: 'item', limit: %d }); return items;", i*10)},
+		})
+		assertBlocked(t, res, err, false, "")
+	}
+	res, err = gEpoch.handleToolCall(sdk.Context{}, map[string]any{
+		"toolName": "edit",
+		"input":    map[string]any{"path": "a.go", "old": "x", "new": "y"},
+	})
+	assertBlocked(t, res, err, false, "")
+	res, err = gEpoch.handleToolCall(sdk.Context{}, map[string]any{
+		"toolName": "codemode",
+		"input":    map[string]any{"code": "const items = await tools.grep({ pattern: 'item', limit: 60 }); return items;"},
+	})
+	assertBlocked(t, res, err, false, "")
+
+	// 6) Nested child reads (parentToolCallId) must not flush the outer codemode
+	//    exact-loop count: the 3rd identical outer call still blocks.
+	gNested := newLoopGuard()
+	outerCode := "const n = await tools.grep({ pattern: 'x' }); return n.length;"
+	for i := 1; i <= 3; i++ {
+		_, _ = gNested.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName":         "read",
+			"input":            map[string]any{"path": "x.go"},
+			"parentToolCallId": fmt.Sprintf("tc-%d", i),
+		})
+		res, err = gNested.handleToolCall(sdk.Context{}, map[string]any{
+			"toolName": "codemode",
+			"input":    map[string]any{"code": outerCode},
+		})
+		assertBlocked(t, res, err, i == 3, "连续精确复读")
+	}
+}
+
+func TestCodemodeReviewerRegression(t *testing.T) {
+	clearLoopEnv(t)
+
+	t.Run("nested temporary writes preserve epoch and Detector 3", func(t *testing.T) {
+		g := newLoopGuard()
+		for i := 1; i <= 6; i++ {
+			code := fmt.Sprintf("await tools.write({ path: '/tmp/dbg%d.js', content: 'console.log(%d)' }); return 'done';", i, i)
+			res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+				"toolName": "codemode", "input": map[string]any{"code": code},
+			})
+			assertBlocked(t, res, err, i == 6, "骨架归一化递增脚本复读")
+			if i < 6 {
+				res, err = g.handleToolCall(sdk.Context{}, map[string]any{
+					"toolName":         "write",
+					"input":            map[string]any{"path": fmt.Sprintf("/tmp/dbg%d.js", i), "content": fmt.Sprintf("console.log(%d)", i)},
+					"parentToolCallId": fmt.Sprintf("outer-%d", i),
+				})
+				assertBlocked(t, res, err, false, "")
+			}
+		}
+		if epoch := g.sessions[defaultSessionKey].mutationEpoch; epoch != 0 {
+			t.Fatalf("temporary writes advanced mutationEpoch to %d", epoch)
+		}
+	})
+
+	t.Run("nested edit starts a new verification epoch", func(t *testing.T) {
+		g := newLoopGuard()
+		for i := 1; i <= 6; i++ {
+			if i == 6 {
+				res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+					"toolName": "edit", "input": map[string]any{"path": "main.go", "old": "x", "new": "y"},
+					"parentToolCallID": "outer-edit",
+				})
+				assertBlocked(t, res, err, false, "")
+				if epoch := g.sessions[defaultSessionKey].mutationEpoch; epoch != 1 {
+					t.Fatalf("nested edit must advance mutationEpoch once, got %d", epoch)
+				}
+			}
+			res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+				"toolName": "codemode", "input": map[string]any{"code": fmt.Sprintf(
+					"return await tools.read({ path: 'main.go', offset: %d, limit: 200 });", i)},
+			})
+			assertBlocked(t, res, err, false, "")
+		}
+	})
+
+	t.Run("main file pagination with a fixed auxiliary read", func(t *testing.T) {
+		g := newLoopGuard()
+		for i := 0; i < 8; i++ {
+			res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+				"toolName": "codemode", "input": map[string]any{"code": fmt.Sprintf(
+					"const main = await tools.read({ path: 'main.go', offset: %d, limit: 50 }); const aux = await tools.read({ path: 'aux.go', offset: 1, limit: 50 }); return [main, aux];", i*50+1)},
+			})
+			assertBlocked(t, res, err, false, "")
+		}
+		pages := g.sessions[defaultSessionKey].lastReadPages
+		if pages["main.go"].offset != 351 || pages["aux.go"].offset != 1 {
+			t.Fatalf("both paths must be tracked, got %#v", pages)
+		}
+	})
+
+	t.Run("comments and strings cannot hide non-read tool access", func(t *testing.T) {
+		for _, literals := range []string{"", "const single = 'tools.read({})'; const double = \"tools.read({})\"; const template = \x60tools.read({})\x60; "} {
+			t.Run(fmt.Sprintf("literals=%t", literals != ""), func(t *testing.T) {
+				g := newLoopGuard()
+				for i := 1; i <= 6; i++ {
+					code := fmt.Sprintf("// tools.read({ path: 'fake.go', offset: %d, limit: 50 })\n/* tools.read({ path: 'fake.go', offset: %d, limit: 50 }) */\n%sreturn await tools[\"bash\"]({ command: 'echo %d' });", i*50, i*50, literals, i)
+					res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+						"toolName": "codemode", "input": map[string]any{"code": code},
+					})
+					assertBlocked(t, res, err, i == 6, "骨架归一化递增脚本复读")
+				}
+			})
+		}
+	})
+
+	t.Run("lexical and read argument boundaries", func(t *testing.T) {
+		for _, code := range []string{
+			"// tools.read({ path: 'fake.go', offset: 51 })",
+			"/* tools.read({ path: 'fake.go', offset: 51 }) */",
+			"'tools.read({ path: \"fake.go\", offset: 51 })'",
+			"\"tools.read({ path: 'fake.go', offset: 51 })\"",
+			"\x60tools.read({ path: 'fake.go', offset: 51 })\x60",
+			"tools.read({ path: 'main.go', offset: 51 }); tools['bash']({ command: 'ls' })",
+			"tools.read({ path: 'main.go', offset: 51 }); tools?.read({ path: 'main.go', offset: 101 })",
+			"tools.read({ path: 'main.go', byte_offset: 51 })",
+			"tools.read({ other_path: 'main.go', offset: 51 })",
+		} {
+			s := &sessionState{lastReadPages: map[string]readPageRecord{"main.go": {path: "main.go", offset: 1}}}
+			if s.handleCodemodeReadPaging(map[string]any{"code": code}) || len(s.lastReadPages) != 1 || s.lastReadPages["main.go"].offset != 1 {
+				t.Errorf("not a pure read page, must not exempt or update tracking: %s", code)
+			}
+		}
+		for _, args := range []string{
+			"{ path: 'main.go', offset: 51, 'limit': '200' }",
+			"{ \"filePath\": \"main.go\", \"startLine\": \"51\", \"limit\": \"200\" }",
+		} {
+			s := &sessionState{lastReadPages: map[string]readPageRecord{"main.go": {path: "main.go", offset: 1}}}
+			code := "return await tools.read(" + args + " /* ) */);"
+			if s.handleCodemodeReadPaging(map[string]any{"code": code}) {
+				t.Errorf("delta 50 with quoted limit 200 must not exempt: %s", code)
+			}
+			if page := s.lastReadPages["main.go"]; page.offset != 51 || !page.hasLimit || page.limit != 200 {
+				t.Errorf("quoted paging arguments must be recorded, got %#v", page)
+			}
+		}
+	})
+
+	t.Run("same-script dual read on one path cannot self-exempt", func(t *testing.T) {
+		g := newLoopGuard()
+		for i := 1; i <= 6; i++ {
+			res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+				"toolName": "codemode", "input": map[string]any{"code": fmt.Sprintf(
+					"const a = await tools.read({ path: 'main.go', offset: 1, limit: 50 }); const b = await tools.read({ path: 'main.go', offset: 51, limit: 50 }); const aux = await tools.read({ path: 'aux.go', offset: %d, limit: 200 }); return [a, b, aux];", i)},
+			})
+			assertBlocked(t, res, err, i == 6, "骨架归一化递增脚本复读")
+		}
+	})
+
+	t.Run("template interpolation with hidden bash access is never exempted", func(t *testing.T) {
+		g := newLoopGuard()
+		for i := 1; i <= 6; i++ {
+			res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+				"toolName": "codemode", "input": map[string]any{"code": fmt.Sprintf(
+					"const chunk = await tools.read({ path: 'fake.log', offset: %d, limit: 50 }); const leak = \x60${await tools.bash({ command: 'echo %d' })}\x60; return [chunk, leak];", i*50, i)},
+			})
+			assertBlocked(t, res, err, i == 6, "骨架归一化递增脚本复读")
+		}
+	})
+}
+
 func TestConcurrentSessionsRaceSafe(t *testing.T) {
 	clearLoopEnv(t)
 	g := newLoopGuard()
@@ -401,6 +639,22 @@ func TestConcurrentSessionsRaceSafe(t *testing.T) {
 					"toolName":    "bash",
 					"input":       map[string]any{"command": fmt.Sprintf("node dbg%d.mjs", step)},
 				})
+				_, err := g.handleToolCall(sdk.Context{}, map[string]any{
+					"sessionFile": sfile, "toolName": "codemode",
+					"input": map[string]any{"code": fmt.Sprintf(
+						"return await tools.read({ path: 'main.go', offset: %d, limit: 50 });", step*50+1)},
+				})
+				if err != nil {
+					t.Errorf("concurrent codemode call: %v", err)
+				}
+				for _, tool := range []string{"read", "write", "edit"} {
+					res, err := g.handleToolCall(sdk.Context{}, map[string]any{
+						"sessionFile": sfile, "toolName": tool,
+						"input":            map[string]any{"path": fmt.Sprintf("/tmp/dbg%d.js", step), "content": fmt.Sprintf("%d", step)},
+						"parentToolCallID": "outer-concurrent",
+					})
+					assertBlocked(t, res, err, false, "")
+				}
 			}
 		}(worker)
 	}

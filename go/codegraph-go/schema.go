@@ -1,6 +1,6 @@
 package codegraphgo
 
-import sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+import sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 func toolDefinition() sdk.ToolDefinition {
 	return sdk.ToolDefinition{

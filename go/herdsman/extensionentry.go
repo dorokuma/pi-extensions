@@ -42,7 +42,7 @@ import (
 	"os"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // errNoHostContext is what a host call answers before the first callback ever
