@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Ports the pure decision logic of src/hooks/before-compact.ts: cut selection,

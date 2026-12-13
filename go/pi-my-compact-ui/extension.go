@@ -5,8 +5,8 @@ import (
 	"sort"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	tui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	tui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // This file ports src/extension.ts (L2192-2452): the factory, its two commands

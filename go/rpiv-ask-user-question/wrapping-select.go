@@ -6,8 +6,8 @@ package rpivaskuserquestion
 import (
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
-	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
+	sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // WrappingSelectItem is the row-intent discriminated union. `Kind` is the

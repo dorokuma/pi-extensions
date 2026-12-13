@@ -4,7 +4,7 @@ import (
 	"math"
 	"strconv"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // This file ports the custom footer of cache-stats.ts (TS L512-533 and

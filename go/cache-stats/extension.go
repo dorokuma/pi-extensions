@@ -20,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // agentHost is the host surface the agent_end and turn_end handlers need:

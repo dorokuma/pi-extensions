@@ -1,7 +1,7 @@
 package compactui
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // This file is the adapter layer for the "native thinking row" host seam: every

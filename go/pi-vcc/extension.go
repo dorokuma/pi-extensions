@@ -3,7 +3,7 @@ package pivcc
 import (
 	"strings"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // Ports index.ts plus the host-facing halves of src/hooks/before-compact.ts,

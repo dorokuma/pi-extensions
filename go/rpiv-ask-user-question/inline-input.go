@@ -6,7 +6,7 @@ package rpivaskuserquestion
 import (
 	"strings"
 
-	sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+	sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 )
 
 // cursorMarker is pi-tui's zero-width cursor marker, used by the dialog to find

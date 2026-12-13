@@ -124,7 +124,7 @@ make -C go sdk-link
 go -C go/jev-gate/cmd/jev-mcp build -o ../../../bin/jev-mcp-go .
 ```
 
-Native Go modules compile against `github.com/MichaelKinsy/PiG/extensions/sdk`. Running `make -C go sdk-link` links `go/pigsdk` to the latest staged SDK under `${PIG_HOME:-~/.pig}/state/pigsdk/sdk-*`, and `make -C go mod-guard` verifies that module files do not override PiG's runtime SDK path.
+Native Go modules compile against `github.com/Pi-in-Go/PiG/extensions/sdk`. Running `make -C go sdk-link` links `go/pigsdk` to the latest staged SDK under `${PIG_HOME:-~/.pig}/state/pigsdk/sdk-*`, and `make -C go mod-guard` verifies that module files do not override PiG's runtime SDK path.
 
 Run the full installer and Go workspace verification suite via [`Makefile`](Makefile):
 

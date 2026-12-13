@@ -1,7 +1,7 @@
 package autocontinue
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // sdkHost adapts sdk.Context to the state machine's Host interface. It is the

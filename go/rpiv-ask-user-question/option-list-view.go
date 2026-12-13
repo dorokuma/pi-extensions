@@ -5,7 +5,7 @@ package rpivaskuserquestion
 // components.
 
 import (
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // MaxVisibleOptions is the cap on visible option rows in the select window.

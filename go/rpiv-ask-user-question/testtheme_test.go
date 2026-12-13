@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // themeForTests is the SDK's zero-value theme: per the SDK docs, "the zero value

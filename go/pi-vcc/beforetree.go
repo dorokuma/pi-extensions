@@ -1,6 +1,6 @@
 package pivcc
 
-import sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+import sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 
 // Ports src/hooks/before-tree.ts (#36): VCC branch summaries for /tree.
 

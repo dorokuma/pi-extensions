@@ -19,7 +19,7 @@ import (
 	"os"
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // ToolName is the canonical tool name, shared with the reconciler.

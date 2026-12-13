@@ -16,7 +16,7 @@ package rpivaskuserquestion
 // [SDKKeybindings] is therefore what the production session wires in; tests pass
 // a scripted [Keybindings] fake instead.
 
-import sdktui "github.com/MichaelKinsy/PiG/extensions/sdk/tui"
+import sdktui "github.com/Pi-in-Go/PiG/extensions/sdk/tui"
 
 // MatchesKey mirrors pi-tui's matchesKey: does this raw terminal chunk carry the
 // given key id?

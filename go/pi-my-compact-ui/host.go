@@ -3,7 +3,7 @@ package compactui
 import (
 	"sync"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // This file is the seam between the ported logic and the PiG SDK. Everything
