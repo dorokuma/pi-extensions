@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **`deliver_report` 开放进 codemode 沙盒**：工具 `Exposure` 由 `ToolExposureModelOnly` 改为 `ToolExposureDirect`，既对模型顶层声明，又可在 codemode 沙盒内通过 `tools.deliver_report` 调用。
+
 ## [0.1.1] - 2026-12-10
 
 ### Changed
