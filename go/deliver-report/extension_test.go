@@ -18,8 +18,8 @@ func TestExtensionRegistersDeliverReport(t *testing.T) {
 	if def.Name != "deliver_report" {
 		t.Fatalf("expected tool deliver_report, got %q", def.Name)
 	}
-	if def.Exposure != sdk.ToolExposureModelOnly {
-		t.Fatalf("expected exposure model-only, got %q", def.Exposure)
+	if def.Exposure != sdk.ToolExposureDirect {
+		t.Fatalf("expected exposure direct, got %q", def.Exposure)
 	}
 }
 

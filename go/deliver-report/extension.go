@@ -102,7 +102,7 @@ func deliverReportToolDef() sdk.ToolDefinition {
 	return sdk.ToolDefinition{
 		Name:          "deliver_report",
 		Label:         "Deliver Report",
-		Exposure:      sdk.ToolExposureModelOnly,
+		Exposure:      sdk.ToolExposureDirect,
 		Description:   "派发角色交付最终报告的唯一标准入口（底层委托 dispatch-report 完成加锁、原子写盘、父终端回执与 .sent 去重）。仅传单参数 content：1 字节至 1 MiB 的完整 UTF-8 报告正文；目标路径与父终端 ID 由宿主环境 DISPATCH_REPORT_PATH / DISPATCH_REPORT_PARENT 提供。",
 		PromptSnippet: "Deliver the dispatched role's completion report via dispatch-report",
 		PromptGuidelines: []string{
