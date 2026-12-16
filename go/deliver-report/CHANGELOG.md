@@ -9,6 +9,7 @@
 ### Changed
 
 - **`deliver_report` 开放进 codemode 沙盒**：工具 `Exposure` 由 `ToolExposureModelOnly` 改为 `ToolExposureDirect`，既对模型顶层声明，又可在 codemode 沙盒内通过 `tools.deliver_report` 调用。
+- **PiG SDK 模块路径迁移**：跟随提交 `77bb6af`（`chore(sdk): migrate PiG SDK module path to Pi-in-Go`），PiG SDK 依赖由 `github.com/MichaelKinsy/PiG/extensions/sdk` 迁移至 `github.com/Pi-in-Go/PiG/extensions/sdk`。
 
 ## [0.1.1] - 2026-12-10
 
