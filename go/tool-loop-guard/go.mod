@@ -1,7 +1,0 @@
-module github.com/dorokuma/pi-extensions/go/tool-loop-guard
-
-go 1.26
-
-// PiG resolves this requirement to the version-matched staged SDK at build time.
-// Local build/vet/test resolve it through go/go.work -> go/pigsdk.
-require github.com/Pi-in-Go/PiG/extensions/sdk v0.0.0
