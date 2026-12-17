@@ -527,11 +527,9 @@ func dimFg(theme ThemeLike) Colorize {
 var (
 	// headingRe matches a Markdown heading line (h1-h6, Pi already colors them).
 	headingRe = regexp.MustCompile(`^ {0,3}#{1,6}\s`)
-	// headingSplit splits a heading into hashes and title (upstream's inline
-	// /^( {0,3}#{1,6}\s+)(.+)$/ replace). Group 1 is the full marker plus
-	// whitespace; group 2 the hashes alone — the host draws the H1 title
-	// underlined (headingInline, tui/markdown.go), so a pill needs the depth
-	// to cancel and restore it.
+	// headingSplit captures group 1=indentation, 2=hashes, 3=whitespace,
+	// and 4=title. The host draws the H1 title underlined (headingInline,
+	// tui/markdown.go), so a pill needs the depth to cancel and restore it.
 	headingSplit = regexp.MustCompile(`^( {0,3})(#{1,6})(\s+)(.+)$`)
 	// inlineRe matches escaped bold markers, bold markers, or a [[pill]] of
 	// 1-32 characters (upstream INLINE). Prose no longer consumes it;
@@ -763,7 +761,7 @@ const (
 	spanCode spanKind = iota
 	// spanLink is an inline Markdown link or image.
 	spanLink
-	// spanRefLink is a reference link or image, [label][ref] / [label][].
+	// spanRefLink is a reference link or image, [label][ref].
 	spanRefLink
 	// spanAngle is an angle autolink, <scheme:...> or <local@domain>.
 	spanAngle
@@ -787,8 +785,8 @@ type span struct {
 //  2. inline Markdown links/images !?[label](url) — a bare \x1b[ injected
 //     inside [label] leaves an unpaired [ and breaks the host's
 //     markedInlineLink parse;
-//  3. reference links/images !?[label][ref] / !?[label][] — the host's
-//     reflink branch (markedInlineReflink) renders them as links too, so
+//  3. reference links/images !?[label][ref] — the host's reflink branch
+//     (markedInlineReflink) renders them as links too, so
 //     the whole construct stays verbatim. A [[pill]] (1-32 non-bracket
 //     characters) is recognized first and skipped: `[[Done]](note)` and
 //     `[[Done]][**x**](u)` keep drawing the pill with literal text after
@@ -852,7 +850,7 @@ func protectedSpans(line string) []span {
 				i += l
 				continue
 			}
-			if l := matchRefLinkTail(line, i, rc); l > 0 {
+			if l := matchRefLinkTail(line, i); l > 0 {
 				spans = append(spans, span{i, i + l, spanRefLink})
 				i += l
 				continue
@@ -913,15 +911,14 @@ func trimJSSpaceRight(s string) string {
 }
 
 // matchRefLinkTail returns the byte length of the reference link or image
-// s opens with — `[label][ref]` or `[label][]` — or 0. It reuses the inline
-// link's label scan (labelScan) and then matches the host's
-// markedInlineReflink tail `\[((?!\s*\])(?:\\[\s\S]|[^\[\]\\])+)\]`
-// (tui/markdown_marked.go :165) at the label close: the reference label is
-// one or more runes that are not '[' and not unescaped ']', not starting
-// with whitespace. The whole construct stays verbatim — an escape injected
-// inside would leave unpaired brackets the host's reflink parse cannot
-// recover.
-func matchRefLinkTail(s string, base int, rc *linkCache) int {
+// s opens with — `[label][ref]` — or 0. It scans the label's closing bracket
+// directly, then matches the host's markedInlineReflink tail
+// `\[((?!\s*\])(?:\\[\s\S]|[^\[\]\\])+)\]`
+// (tui/markdown_marked.go :165): the reference is nonempty, not entirely JS
+// whitespace, and contains no '[' or unescaped ']'. The whole construct
+// stays verbatim — an escape injected inside would leave unpaired brackets
+// the host's reflink parse cannot recover.
+func matchRefLinkTail(s string, base int) int {
 	i := base
 	if i < len(s) && s[i] == '!' {
 		i++
@@ -990,8 +987,8 @@ func matchRefLinkTail(s string, base int, rc *linkCache) int {
 		return 0
 	}
 	j := labelClose + 2
-	if j < len(s) && isJSWhitespaceRune(s, j) {
-		return 0 // (?![\s]\])
+	if k := skipJSSpace(s, j); k < len(s) && s[k] == ']' {
+		return 0 // (?!\s*\]): refuse empty or entirely whitespace refs.
 	}
 	for j < len(s) && s[j] != ']' {
 		if s[j] == '[' {
@@ -1009,12 +1006,6 @@ func matchRefLinkTail(s string, base int, rc *linkCache) int {
 		return 0
 	}
 	return j + 1 - base
-}
-
-// isJSWhitespaceRune reports whether s[j:] opens with a JS-whitespace rune.
-func isJSWhitespaceRune(s string, j int) bool {
-	r, _ := utf8.DecodeRuneInString(s[j:])
-	return isJSWhitespace(r)
 }
 
 // matchAngleAutolink returns the byte length of the angle autolink s opens
@@ -1095,17 +1086,14 @@ func angleEmailLen(s string, j int) int {
 		if j >= len(s) || !(isASCIILetter(s[j]) || s[j] >= '0' && s[j] <= '9') {
 			return 0
 		}
+		labelStart := j
 		j++
-		run := 0
-		for j < len(s) && s[j] != '.' && run < 62 && (isASCIILetter(s[j]) || s[j] >= '0' && s[j] <= '9' || s[j] == '-') {
-			if s[j] == '-' && (j+1 == len(s) || s[j+1] == '-' || s[j+1] == '.') {
-				// A label may not end on '-' when the next char is another
-				// '-' or the '.' separator: the greedy {0,61} backtracks one
-				// short so the trailing '-' stays out (?![-_]).
-				break
-			}
+		for j < len(s) && (isASCIILetter(s[j]) || s[j] >= '0' && s[j] <= '9' || s[j] == '-') {
 			j++
-			run++
+		}
+		// The first byte is alphanumeric; '-' is allowed only internally.
+		if j-labelStart > 63 || s[j-1] == '-' {
+			return 0
 		}
 		if j < len(s) && s[j] == '.' {
 			j++
@@ -1205,6 +1193,9 @@ func matchBareEmail(s string, i int) int {
 	if m == nil {
 		return 0
 	}
+	if end := i + m[1]; end < len(s) && (s[end] == '-' || s[end] == '_') {
+		return 0
+	}
 	return m[1]
 }
 
@@ -1212,12 +1203,20 @@ func matchBareEmail(s string, i int) int {
 // raw: the regexp `(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|
 // [?!.,:;*_'"~)]+(?!$))+` matches left-anchored segments covering everything
 // except a final run of `[?!.,:;*_'"~)]` characters that ends at the string
-// end ((?!$) refuses it). So the trimmed URL is raw minus its maximal
-// trailing run of closer characters, never trimming the whole token.
+// end ((?!$) refuses it). Trim trailing closers while preserving paired
+// parentheses; only surplus ')' bytes may be removed. Never trim the whole
+// token.
 func bareBackpedalTrim(raw string) string {
-	const closers = "?!.,:;*_'\")"
+	const closers = "?!.,:;*_'\"~)"
 	end := len(raw)
+	surplusParens := strings.Count(raw, ")") - strings.Count(raw, "(")
 	for end > 1 && strings.IndexByte(closers, raw[end-1]) >= 0 {
+		if raw[end-1] == ')' {
+			if surplusParens <= 0 {
+				break
+			}
+			surplusParens--
+		}
 		end--
 	}
 	return raw[:end]
@@ -2407,8 +2406,7 @@ func decorateLine(line string, palette Palette, open, close string) string {
 // lineDecorator carries the per-line decoration state: the open bold marker
 // across protected cuts, the carry escapes held back from a bare email's
 // left edge, the afterAutolink flag the next chunk's close reordering needs,
-// and the raw-line cursor that resolves a "__" marker's neighbour character
-// across protected-span boundaries.
+// and the raw chunk boundaries for a "__" marker's neighbour character.
 type lineDecorator struct {
 	palette       Palette
 	open, close   string
@@ -2416,7 +2414,7 @@ type lineDecorator struct {
 	sb            strings.Builder
 	raw           string
 	chunkStart    int
-	scanCursor    int
+	chunkEnd      int
 	carry         string
 	afterAutolink bool
 }
@@ -2428,7 +2426,10 @@ func (d *lineDecorator) buf() *strings.Builder { return &d.sb }
 // moveEscapes marks a chunk that ends at a bare email span: its trailing
 // colour escapes are held back and written after the address instead.
 func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
-	d.scanCursor = d.chunkStart
+	if chunk == "" {
+		return // Preserve afterAutolink for a URL at the end of the line.
+	}
+	d.chunkEnd = d.chunkStart + len(chunk)
 	out := decorateProse(chunk, d.palette, d.open, d.close, &d.inBold, d)
 	if d.afterAutolink {
 		out = d.moveCloseBehindMarker(out)
@@ -2538,8 +2539,8 @@ func splitTrailingEscapes(out, open, close string) (body, escapes string) {
 // or "__") or "" outside a span; the scan updates it in place so a mark,
 // pill or connector inside a bold span restores the bold color (and, where
 // its close also ends the bold weight, the weight) after its own reset. dec
-// carries the line's raw window, which the CommonMark intraword "__" rule
-// needs to read a marker's neighbour character across span boundaries.
+// carries raw chunk boundaries for the CommonMark intraword "__" rule;
+// neighbours inside a chunk come from its action-label-rewritten text.
 func decorateProse(prose string, palette Palette, open, close string, inBold *string, dec *lineDecorator) string {
 	if prose == "" {
 		return ""
@@ -2559,10 +2560,16 @@ func decorateProse(prose string, palette Palette, open, close string, inBold *st
 			return sub[1] + icon + " " + sub[2] + sub[3]
 		})
 	}
-	return proseScanRe.ReplaceAllStringFunc(prose, func(match string) string {
-		sub := proseScanRe.FindStringSubmatch(match)
-		slashes, marker, label, mark, tree := sub[1], sub[2], sub[3], sub[4], sub[5]
-		pos := dec.advanceScan(match)
+	decorateMatch := func(loc []int) string {
+		match := prose[loc[0]:loc[1]]
+		group := func(n int) string {
+			if loc[2*n] < 0 {
+				return ""
+			}
+			return prose[loc[2*n]:loc[2*n+1]]
+		}
+		slashes, marker, label, mark, tree := group(1), group(2), group(3), group(4), group(5)
+		pos := loc[0]
 		switch {
 		case mark != "":
 			// Marks colored inside a bold span restore the bold foreground
@@ -2613,9 +2620,9 @@ func decorateProse(prose string, palette Palette, open, close string, inBold *st
 			// previous character is alphanumeric is not an opening, and a
 			// closer whose next character is alphanumeric is not closing
 			// (the host's emStrong, markdown_marked.go :983). The adjacent
-			// character may sit across a protected-span boundary, so the
-			// decorator's raw-line window decides it.
-			if !intrawordUnderscoreAllowed(dec, pos, slashes, marker, match) {
+			// character may sit across a protected-span boundary; only in
+			// that case is it read from the decorator's raw-line window.
+			if !intrawordUnderscoreAllowed(dec, prose, pos, slashes, marker, match) {
 				return match
 			}
 		}
@@ -2628,29 +2635,40 @@ func decorateProse(prose string, palette Palette, open, close string, inBold *st
 			return slashes + close + marker
 		}
 		return match
-	})
+	}
+	var out strings.Builder
+	from := 0
+	for _, loc := range proseScanRe.FindAllStringSubmatchIndex(prose, -1) {
+		out.WriteString(prose[from:loc[0]])
+		out.WriteString(decorateMatch(loc))
+		from = loc[1]
+	}
+	out.WriteString(prose[from:])
+	return out.String()
 }
 
 // intrawordUnderscoreAllowed applies the CommonMark intraword "__" rule to
-// one "__" match of the prose scan: the previous character (for an opener)
-// or the next character (for a closer) must not be alphanumeric. pos is the
-// match's offset in dec.raw, resolved by advanceScan, so the adjacent
-// character is read across protected-span boundaries too; a boundary the raw
-// view cannot resolve falls back to permissive (color), the pre-existing
-// behaviour.
-func intrawordUnderscoreAllowed(dec *lineDecorator, pos int, slashes, marker, match string) bool {
-	if marker != "__" || dec == nil || dec.raw == "" || pos < 0 {
+// one "__" match: the previous character (for an opener) or the next (for a
+// closer) must not be alphanumeric. pos is the match's offset in rewritten
+// prose; skip the match's backslash prefix to find the marker's immediate
+// neighbour. Only chunk-edge neighbours come from the raw line.
+func intrawordUnderscoreAllowed(dec *lineDecorator, prose string, pos int, slashes, marker, match string) bool {
+	if marker != "__" || dec == nil || pos < 0 {
 		return true
 	}
 	if len(slashes)%2 == 1 {
 		return true // escaped marker: never a delimiter
 	}
 	var prevChar, nextChar byte
-	if pos > 0 {
-		prevChar = dec.raw[pos-1]
+	if before := pos + len(slashes); before > 0 {
+		prevChar = prose[before-1]
+	} else if dec.chunkStart > 0 {
+		prevChar = dec.raw[dec.chunkStart-1]
 	}
-	if pos+len(match) < len(dec.raw) {
-		nextChar = dec.raw[pos+len(match)]
+	if after := pos + len(match); after < len(prose) {
+		nextChar = prose[after]
+	} else if dec.chunkEnd < len(dec.raw) {
+		nextChar = dec.raw[dec.chunkEnd]
 	}
 	alnum := func(c byte) bool { return isASCIILetter(c) || c >= '0' && c <= '9' }
 	if dec.inBold == "" && alnum(prevChar) {
@@ -2660,23 +2678,6 @@ func intrawordUnderscoreAllowed(dec *lineDecorator, pos int, slashes, marker, ma
 		return false // bar__baz: not a closer
 	}
 	return true
-}
-
-// advanceScan locates one prose-scan match in the raw line from the scan
-// cursor and moves the cursor past it, returning the match's raw offset (or
-// -1 when the window cannot resolve it). proseScanRe reports no offsets, and
-// a repeated token — __bold__ carries two "__" — must resolve to its own
-// position rather than the first one in the chunk.
-func (d *lineDecorator) advanceScan(match string) int {
-	if d == nil || d.raw == "" || d.scanCursor > len(d.raw) {
-		return -1
-	}
-	p := strings.Index(d.raw[d.scanCursor:], match)
-	if p < 0 {
-		return -1
-	}
-	d.scanCursor += p + len(match)
-	return d.scanCursor - len(match)
 }
 
 // markColorize picks the palette colorizer one single-rune mark takes.

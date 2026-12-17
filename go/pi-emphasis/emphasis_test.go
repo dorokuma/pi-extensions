@@ -2066,6 +2066,113 @@ func TestIntrawordUnderscoreNotBold(t *testing.T) {
 	}
 }
 
+// Review regressions use the real decoration output and matcher return values.
+func TestUnclosedBoldEndingBareURL(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	const url = "https://example.com/a__b__c"
+	out := Decorate("**See "+url, p)
+	open, _ := splitColorize(p.Bold)
+	if !strings.HasPrefix(out, "**"+open) || !strings.HasSuffix(out, url) {
+		t.Fatalf("unclosed bold must color text without an escape after URL: %q", out)
+	}
+}
+
+func TestBareEmailRejectsDomainSuffix(t *testing.T) {
+	if out := Decorate("__person@example.com__", testPalette()); out != "__<mdLink>person@example.com</>__" {
+		t.Errorf("email swallowed bold delimiters: %q", out)
+	}
+	for _, in := range []string{"person@example.com_", "person@example.com-"} {
+		if n := matchBareEmail(in, 0); n != 0 {
+			t.Errorf("matchBareEmail(%q) = %d, want 0", in, n)
+		}
+		if out := Decorate(in, testPalette()); out != in {
+			t.Errorf("invalid email suffix changed: %q", out)
+		}
+	}
+}
+
+func TestBareURLBackpedalClosers(t *testing.T) {
+	const url = "https://en.wikipedia.org/wiki/Foo_(bar)"
+	out := Decorate("**"+url+"**", CreatePalette(themePair(t, "\x1b[90m")))
+	if !strings.Contains(out, url+"**\x1b[39m") {
+		t.Errorf("balanced URL must precede bold marker, not an escape: %q", out)
+	}
+	cases := []struct{ in, want string }{
+		{in: url + "**", want: url},
+		{in: url + ")", want: url},
+		{in: "https://example.com/a__b__c~~", want: "https://example.com/a__b__c"},
+	}
+	for _, c := range cases {
+		if n := matchBareURL(c.in, 0); n != len(c.want) {
+			t.Errorf("URL span for %q has length %d, want %d", c.in, n, len(c.want))
+		}
+	}
+	in := "~~https://example.com/a__b__c~~"
+	spans := protectedSpans(in)
+	if len(spans) != 1 || spans[0].kind != spanBareURL || in[spans[0].start:spans[0].end] != "https://example.com/a__b__c" {
+		t.Errorf("strikethrough delimiters swallowed by URL span: %+v", spans)
+	}
+}
+
+func TestIntrawordUnderscoreAfterActionPill(t *testing.T) {
+	t.Setenv("PI_EMPHASIS_PILL_ICONS", "1")
+	out := Decorate("[[**See:** a__b]] __c__", testPalette())
+	if !strings.HasSuffix(out, " __<mdLink>c</>__") {
+		t.Errorf("rewritten action pill shifted following bold marker: %q", out)
+	}
+	if out := Decorate(`a\\__bold__`, testPalette()); out != `a\\__<mdLink>bold</>__` {
+		t.Errorf("even backslashes hid marker's immediate neighbour: %q", out)
+	}
+}
+
+func TestAngleEmailDomainLabels(t *testing.T) {
+	cases := []struct {
+		in    string
+		valid bool
+	}{
+		{in: "<user@xn--nxasmq6b.com>", valid: true},
+		{in: "<user@" + strings.Repeat("a", 63) + ".com>", valid: true},
+		{in: "<user@" + strings.Repeat("a", 64) + ".com>", valid: false},
+		{in: "<user@example.com->", valid: false},
+		{in: "<user@example.com_>", valid: false},
+		{in: "<user@-example.com>", valid: false},
+	}
+	for _, c := range cases {
+		want := 0
+		if c.valid {
+			want = len(c.in)
+		}
+		if n := matchAngleAutolink(c.in, 0); n != want {
+			t.Errorf("angle email %q length = %d, want %d", c.in, n, want)
+		}
+		if c.valid {
+			if out := Decorate(c.in, testPalette()); out != c.in {
+				t.Errorf("valid angle email changed: %q", out)
+			}
+		}
+	}
+}
+
+func TestRefLinkLeadingWhitespace(t *testing.T) {
+	const link = "[label][ ref]"
+	if n := matchRefLinkTail(link, 0); n != len(link) {
+		t.Errorf("leading-space reference length = %d, want %d", n, len(link))
+	}
+	in := link + "\n\n[ref]: https://example.com"
+	if out := Decorate(in, testPalette()); out != in {
+		t.Errorf("reference with definition changed: %q", out)
+	}
+	in = "[**label**][ ref]\n\n[ref]: https://example.com"
+	if out := Decorate(in, testPalette()); out != in {
+		t.Errorf("bold reference label was decorated: %q", out)
+	}
+	for _, ref := range []string{" ", "\t", "\u00a0"} {
+		if n := matchRefLinkTail("[label]["+ref+"]", 0); n != 0 {
+			t.Errorf("whitespace-only reference matched: %q, length %d", ref, n)
+		}
+	}
+}
+
 // TestPillBeatsLinkLabel keeps the pill precedence: [[Done]] draws as a pill
 // and the text after it stays literal, and the lead-label icon plus pill still
 // render.
