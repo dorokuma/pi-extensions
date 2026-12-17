@@ -1997,31 +1997,28 @@ func TestBareURLProtected(t *testing.T) {
 
 // TestBoldCloseAfterBareURL keeps every SGR escape off a bare URL's right
 // edge: the host's GFM autolink swallows a glued escape into the href, so a
-// bold close that would hug the URL goes behind the closing marker instead.
+// bold close that lands before the chunk's first whitespace is dropped. A
+// close after whitespace is separated from the URL and stays, and the email
+// path keeps its close behind the closing marker.
 func TestBoldCloseAfterBareURL(t *testing.T) {
 	p := CreatePalette(themePair(t, "\x1b[90m"))
+	open, close := splitColorize(p.Bold)
 	const url = "https://example.com/a__b__c"
-
-	// **URL** done: the closing marker sits right after the URL, the escape
-	// comes after the marker.
-	out := Decorate("**"+url+"** done", p)
-	at := strings.Index(out, url)
-	if at < 0 {
-		t.Fatalf("url missing: %q", out)
+	const balanced = "https://en.wikipedia.org/wiki/Foo_(bar)"
+	cases := []struct{ name, in, want string }{
+		{"balanced URL then bold close", "**" + balanced + "**", "**" + open + balanced + "**"},
+		{"dot then bold close", "**" + url + ".** done", "**" + open + url + ".** done"},
+		{"comma then bold close", "**" + url + ",** done", "**" + open + url + ",** done"},
+		{"paren then bold close", "**" + url + ")** done", "**" + open + url + ")** done"},
+		{"plain URL then bold close", "**" + url + "** done", "**" + open + url + "** done"},
+		{"multiple bold spans", "**" + url + "** and **more**", "**" + open + url + "** and **" + open + "more" + close + "**"},
+		{"close after whitespace kept", "**see " + url + ", ok**", "**" + open + "see " + url + ", ok" + close + "**"},
+		{"email path unchanged", "**person@example.com** done", "**person@example.com" + open + "**" + close + " done"},
 	}
-	if rest := out[at+len(url):]; !strings.HasPrefix(rest, "**") {
-		t.Errorf("closing marker not right after the URL: %q", out)
-	}
-
-	// **See URL today**: the URL is followed by the space the user wrote,
-	// never by an escape.
-	out = Decorate("**See "+url+" today**", p)
-	at = strings.Index(out, url)
-	if at < 0 {
-		t.Fatalf("url missing: %q", out)
-	}
-	if rest := out[at+len(url):]; !strings.HasPrefix(rest, " ") {
-		t.Errorf("URL not followed by whitespace: %q", out)
+	for _, c := range cases {
+		if out := Decorate(c.in, p); out != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, out, c.want)
+		}
 	}
 }
 
@@ -2077,24 +2074,33 @@ func TestUnclosedBoldEndingBareURL(t *testing.T) {
 	}
 }
 
-func TestBareEmailRejectsDomainSuffix(t *testing.T) {
-	if out := Decorate("__person@example.com__", testPalette()); out != "__<mdLink>person@example.com</>__" {
-		t.Errorf("email swallowed bold delimiters: %q", out)
+func TestBareEmailProtectsGreedyRun(t *testing.T) {
+	p := testPalette()
+	cases := []struct{ in, span string }{
+		{"__person@example.com__", "__person@example.com"},
+		{"person@example.com_", "person@example.com"},
+		{"person@example.com-", "person@example.com"},
+		{"person@example.com", "person@example.com"},
 	}
-	for _, in := range []string{"person@example.com_", "person@example.com-"} {
-		if n := matchBareEmail(in, 0); n != 0 {
-			t.Errorf("matchBareEmail(%q) = %d, want 0", in, n)
+	for _, c := range cases {
+		if n := matchBareEmail(c.in, 0); n != len(c.span) {
+			t.Errorf("matchBareEmail(%q) = %d, want %d", c.in, n, len(c.span))
 		}
-		if out := Decorate(in, testPalette()); out != in {
-			t.Errorf("invalid email suffix changed: %q", out)
+		spans := protectedSpans(c.in)
+		if len(spans) != 1 || spans[0].kind != spanBareEmail || c.in[spans[0].start:spans[0].end] != c.span {
+			t.Errorf("protectedSpans(%q) = %+v, want email span %q", c.in, spans, c.span)
+		}
+		if out := Decorate(c.in, p); out != c.in {
+			t.Errorf("email-shaped run changed: %q -> %q", c.in, out)
 		}
 	}
 }
 
 func TestBareURLBackpedalClosers(t *testing.T) {
 	const url = "https://en.wikipedia.org/wiki/Foo_(bar)"
-	out := Decorate("**"+url+"**", CreatePalette(themePair(t, "\x1b[90m")))
-	if !strings.Contains(out, url+"**\x1b[39m") {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	open, _ := splitColorize(p.Bold)
+	if out := Decorate("**"+url+"**", p); out != "**"+open+url+"**" {
 		t.Errorf("balanced URL must precede bold marker, not an escape: %q", out)
 	}
 	cases := []struct{ in, want string }{

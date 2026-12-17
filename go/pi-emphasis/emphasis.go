@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -1164,9 +1165,13 @@ func isBareURLBoundary(s string, i int) bool {
 //	(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*
 var bareURLBodyRe = regexp.MustCompile(`^(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*`)
 
-// bareEmailRe is markedInlineURL's second alternative minus its (?![-_])
-// lookahead — the lookahead is applied by hand in matchBareEmail (RE2 has
-// no negative lookahead):
+// bareEmailRe is the email-shaped run matched by markedInlineURL's second
+// alternative. The host's markedInlineURL adds a (?![-_]) lookahead after
+// this run, but this extension still protects the greedy email-shaped run
+// whole: an injected SGR escape flips that lookahead (the host sees the
+// escape instead of the trailing '-'/'_' suffix) and fabricates a pseudo
+// autolink. When the host does not link, leaving the run verbatim matches
+// the host's own output.
 //
 //	[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+
 var bareEmailRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+`)
@@ -1185,15 +1190,13 @@ func matchBareURL(s string, i int) int {
 	return len(bareBackpedalTrim(s[i : i+m[1]]))
 }
 
-// matchBareEmail returns the byte length of the bare email s opens with, or
-// 0 — markedInlineURL's second alternative verbatim, including its (?![-_])
-// lookahead: a domain ending on '-' or '_' is not an email.
+// matchBareEmail returns the byte length of the bare email-shaped run s opens
+// with, or 0. It matches greedily (markedInlineURL's second alternative
+// without its (?![-_]) lookahead): protecting the whole run keeps an injected
+// escape from flipping that lookahead into a pseudo autolink.
 func matchBareEmail(s string, i int) int {
 	m := bareEmailRe.FindStringIndex(s[i:])
 	if m == nil {
-		return 0
-	}
-	if end := i + m[1]; end < len(s) && (s[end] == '-' || s[end] == '_') {
 		return 0
 	}
 	return m[1]
@@ -2383,8 +2386,9 @@ func findClosingParen(s string) int {
 // SGR escape glued to a bare email's left corrupts the mailto, and one glued
 // to a bare URL's right lands inside the href. The decorator keeps both clean
 // by carrying a chunk's trailing escapes past a bare email span, and by
-// moving a chunk-leading bold close behind the closing marker that follows a
-// bare URL span.
+// dropping a bold close that lands before the first whitespace of the prose
+// chunk after a bare URL span (an email span still moves its close behind
+// the closing marker).
 func decorateLine(line string, palette Palette, open, close string) string {
 	if m := leadLabelRe.FindStringSubmatchIndex(line); m != nil {
 		line = line[:m[4]] + withLabelIcon(line[m[4]:m[5]]) + line[m[6]:]
@@ -2405,8 +2409,9 @@ func decorateLine(line string, palette Palette, open, close string) string {
 
 // lineDecorator carries the per-line decoration state: the open bold marker
 // across protected cuts, the carry escapes held back from a bare email's
-// left edge, the afterAutolink flag the next chunk's close reordering needs,
-// and the raw chunk boundaries for a "__" marker's neighbour character.
+// left edge, the afterAutolink/afterBareURL flags the next chunk's close
+// handling needs, and the raw chunk boundaries for a "__" marker's neighbour
+// character.
 type lineDecorator struct {
 	palette       Palette
 	open, close   string
@@ -2417,6 +2422,7 @@ type lineDecorator struct {
 	chunkEnd      int
 	carry         string
 	afterAutolink bool
+	afterBareURL  bool
 }
 
 // buf is the output builder.
@@ -2432,9 +2438,14 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 	d.chunkEnd = d.chunkStart + len(chunk)
 	out := decorateProse(chunk, d.palette, d.open, d.close, &d.inBold, d)
 	if d.afterAutolink {
-		out = d.moveCloseBehindMarker(out)
+		if d.afterBareURL {
+			out = d.dropCloseBeforeWhitespace(out)
+		} else {
+			out = d.moveCloseBehindMarker(out)
+		}
 	}
 	d.afterAutolink = false
+	d.afterBareURL = false
 	if moveEscapes {
 		body, escapes := splitTrailingEscapes(out, d.open, d.close)
 		d.buf().WriteString(body)
@@ -2444,9 +2455,27 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 	d.buf().WriteString(out)
 }
 
-// moveCloseBehindMarker reorders a chunk-leading bold close so the escape
-// does not hug the bare URL the chunk follows: `close + **` becomes
-// `** + close`.
+// dropCloseBeforeWhitespace removes the bold close from the first prose chunk
+// after a bare URL when it lands before the chunk's first whitespace. An
+// escape there would be swallowed by the host's autolink into the href; a
+// close after whitespace is already separated from the URL and stays.
+func (d *lineDecorator) dropCloseBeforeWhitespace(out string) string {
+	if d.close == "" {
+		return out
+	}
+	limit := strings.IndexFunc(out, unicode.IsSpace)
+	if limit < 0 {
+		limit = len(out)
+	}
+	if i := strings.Index(out[:limit], d.close); i >= 0 {
+		return out[:i] + out[i+len(d.close):]
+	}
+	return out
+}
+
+// moveCloseBehindMarker reorders a chunk-leading bold close for an email
+// span so the escape does not hug the mailto the chunk follows: `close + **`
+// becomes `** + close`.
 func (d *lineDecorator) moveCloseBehindMarker(out string) string {
 	if d.close == "" {
 		return out
@@ -2479,6 +2508,7 @@ func (d *lineDecorator) protected(text string, kind spanKind) {
 		d.buf().WriteString(d.open)
 	}
 	d.afterAutolink = kind == spanBareURL || kind == spanBareEmail
+	d.afterBareURL = kind == spanBareURL
 }
 
 // writeCarry flushes the escapes held back from a bare email's left edge.
