@@ -464,7 +464,7 @@ func TestExtension_RegistersCommandsToolAndEvents(t *testing.T) {
 	// The schema tools/recall.ts declares: query/range/expand/page/scope/mode.
 	params, _ := tool["parameters"].(map[string]any)
 	properties, _ := params["properties"].(map[string]any)
-	for _, name := range []string{"query", "range", "expand", "page", "scope", "mode"} {
+	for _, name := range []string{"query", "range", "expand", "page", "scope", "mode", "after_compact"} {
 		if properties[name] == nil {
 			t.Fatalf("schema is missing %q: %#v", name, properties)
 		}

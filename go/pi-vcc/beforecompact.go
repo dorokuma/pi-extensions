@@ -48,6 +48,53 @@ const (
 	MaxSmartTailTokens = 25000
 )
 
+// Adaptive tail budget constants (v0.3.0): a 128k-class window keeps a much
+// smaller tail so a compaction does not immediately re-trigger.
+const (
+	CompactWindowThresholdTokens = 160000
+	CompactOversizedTailFactor   = 1.5
+	MinAdaptiveTailTokens        = 4000
+)
+
+// TailBudgetPolicy is the resolved tail-budget policy for one compaction.
+type TailBudgetPolicy struct {
+	MinTokens       int
+	MaxTokens       int
+	OversizedFactor float64
+	ContextWindow   int
+}
+
+// ResolveTailBudgetPolicy derives the tail budget from the model's context
+// window and any explicit settings override. 200k/1M and unknown windows keep
+// the historical 25000 * 2.5 budget; 128k-class windows (<= 160000) drop to
+// clamp(window/8, 4000, 25000) with a 1.5 oversized factor.
+func ResolveTailBudgetPolicy(contextWindow int, settings PiVccSettings) TailBudgetPolicy {
+	maxTokens := MaxSmartTailTokens
+	switch {
+	case settings.MaxSmartTailTokens > 0:
+		maxTokens = settings.MaxSmartTailTokens
+	case contextWindow > 0:
+		maxTokens = clampInt(contextWindow/8, MinAdaptiveTailTokens, MaxSmartTailTokens)
+	}
+	minTokens := MinSmartTailTokens
+	if maxTokens/2 < minTokens {
+		minTokens = maxTokens / 2
+	}
+	factor := OversizedTailFactor
+	switch {
+	case settings.OversizedTailFactor > 0:
+		factor = settings.OversizedTailFactor
+	case (contextWindow > 0 && contextWindow <= CompactWindowThresholdTokens) || maxTokens <= 18000:
+		factor = CompactOversizedTailFactor
+	}
+	return TailBudgetPolicy{
+		MinTokens:       minTokens,
+		MaxTokens:       maxTokens,
+		OversizedFactor: factor,
+		ContextWindow:   contextWindow,
+	}
+}
+
 // AutoContinueCustomType is before-compact.ts AUTO_CONTINUE_CUSTOM_TYPE.
 const AutoContinueCustomType = "pi-vcc-auto-continue"
 

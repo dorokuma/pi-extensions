@@ -89,6 +89,11 @@ func wrapLine(line string, maxChars int) []string {
 		splitAt := jsLastIndexByteSpaceBefore(remaining, available)
 		if float64(splitAt) < float64(available)*0.5 {
 			splitAt = available
+			if splitAt > 1 {
+				if code, ok := jsCharCodeAt(remaining, splitAt-1); ok && code >= 0xD800 && code <= 0xDBFF {
+					splitAt--
+				}
+			}
 		}
 
 		wrapped = append(wrapped, prefix+jsTrimRightSpace(jsSlice(remaining, 0, splitAt)))
@@ -143,15 +148,22 @@ func CapBrief(text string) string {
 	return "...(" + jsNumberString(float64(omitted)) + " earlier lines omitted)\n\n" + strings.Join(clean, "\n")
 }
 
-// RecallNote is format.ts RECALL_NOTE **with the pi-vcc-0.10.0-recall-note
-// patch applied**: the upstream sentence followed, unchanged, by the sentence
-// that tells the model to pull this task's original instructions back after any
-// compaction. The constant is byte-identical to the patched TS value; the test
-// TestRecallNoteExactValue pins it.
-const RecallNote = "Use `vcc_recall` to search for prior work, decisions, and context from before this summary. " +
-	"Do not redo work already completed." +
-	" After any compaction, first call vcc_recall to pull this task's original instructions " +
-	"(the first user message) back before continuing; never judge whether it is needed."
+// RecallNote is format.ts RECALL_NOTE **with the local recall-note patches
+// applied**: the upstream sentence followed, unchanged, by the v0.3.0 3-step
+// recall protocol. The text contains no '[' so wrapping can never put a
+// '['-anchored line in the summary tail. The test TestRecallNoteExactValue pins
+// it.
+const RecallNote = upstreamRecallNotePrefix + " " +
+	"After any compaction, follow the 3-step recall protocol: " +
+	"(1) call `vcc_recall` once with `after_compact:true` to recover the original task, recent user turns, touched files, and failed commands; " +
+	"(2) use `query` or `mode:'touched'` to locate specific `#N` indices when needed; " +
+	"(3) inspect only target entries via `expand` (1-2 indices) or `#N:path:offset:limit`. " +
+	"Never call `vcc_recall` with empty arguments or broad `range` spans to reread the whole session."
+
+// upstreamRecallNotePrefix is the UNPATCHED 0.10.2 RECALL_NOTE, kept verbatim as
+// the note's prefix for backward compatibility.
+const upstreamRecallNotePrefix = "Use `vcc_recall` to search for prior work, decisions, and context from before this summary. " +
+	"Do not redo work already completed."
 
 // FormatSummaryOptions is format.ts FormatSummaryOptions.
 type FormatSummaryOptions struct {
@@ -167,8 +179,9 @@ func FormatSummary(data SectionData, options FormatSummaryOptions) string {
 	if options.CapBriefTranscript != nil {
 		capBriefTranscript = *options.CapBriefTranscript
 	}
-	headerParts := make([]string, 0, 5)
+	headerParts := make([]string, 0, 6)
 	for _, part := range []string{
+		section("Original Task", data.OriginalTask),
 		section("Files And Changes", data.FilesAndChanges),
 		section("Commits", data.Commits),
 		section("Tracked Commands", data.TrackedCommands),

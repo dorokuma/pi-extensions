@@ -12,6 +12,15 @@ import (
 // debugSnapshotPath is before-compact.ts's dbg target.
 const debugSnapshotPath = "/tmp/pi-vcc-debug.json"
 
+// PostCompactReminderCustomType and PostCompactRecallReminder are the one-line
+// temporary reminder appended to the last message of an LLM context when a
+// pi-vcc compaction landed and vcc_recall has not been called yet (v0.3.0).
+const PostCompactReminderCustomType = "pi-vcc-post-compact-reminder"
+
+const PostCompactRecallReminder = "<system-reminder>Context was just compacted and `vcc_recall` has not been called yet. " +
+	"Call `vcc_recall` with `{\"after_compact\": true}` once before continuing so you do not miss original task " +
+	"constraints or redo completed work.</system-reminder>"
+
 // RegisterBeforeCompactHook is before-compact.ts registerBeforeCompactHook().
 // Host-level failures are reported through the event result rather than
 // crashing the extension: the TS code lets its handlers throw, and pi turns a
@@ -21,10 +30,12 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 
 	// Filter the invisible-continue marker out of the LLM context payload so the
 	// model just continues from the compaction summary (matched by customType
-	// ONLY).
-	ext.OnEvent(sdk.EventContext, func(_ sdk.Context, data map[string]any) (any, error) {
+	// ONLY). When a pi-vcc compaction landed and vcc_recall has not run yet,
+	// append a one-line temporary reminder to the last message (shallow copy:
+	// the host's messages and session.jsonl are never mutated).
+	ext.OnEvent(sdk.EventContext, func(ctx sdk.Context, data map[string]any) (any, error) {
 		rawMessages, _ := data["messages"].([]any)
-		messages := make([]any, 0, len(rawMessages))
+		messages := make([]any, 0, len(rawMessages)+1)
 		changed := false
 		for _, raw := range rawMessages {
 			message, ok := raw.(map[string]any)
@@ -42,6 +53,16 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 				continue
 			}
 			messages = append(messages, raw)
+		}
+		if state.isRecallPending() {
+			if !contextNeedsRecallReminder(rawMessages) {
+				state.clearRecallPending()
+			} else if state.consumeRecallReminderSlot(sessionIDOf(ctx)) {
+				if injected := appendPostCompactReminder(messages); injected != nil {
+					messages = injected
+					changed = true
+				}
+			}
 		}
 		if !changed {
 			return nil, nil
@@ -67,6 +88,9 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 		if !compactionEntryIsPiVcc(data) {
 			return nil, nil
 		}
+		// Arm the post-compaction recall reminder for every pi-vcc compaction
+		// path (manual /compact, /pi-vcc, threshold and overflow retry).
+		state.armRecallPending(sessionIDOf(ctx))
 		followUp, hasFollowUp := state.takePendingFollowUp()
 		if state.getLastCompactWasPiVcc() {
 			return nil, nil // /pi-vcc handles its own toast via onComplete
@@ -146,11 +170,15 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 	if parsed.KeepUserTurnsExplicit {
 		requested = parsed.KeepUserTurns
 	}
+	contextWindow := modelContextWindowOf(ctx)
+	policy := ResolveTailBudgetPolicy(contextWindow, settings)
 	smartKeep := ResolveSmartKeepUserTurns(ResolveSmartKeepOptions{
 		BranchEntries:          branchEntries,
 		RequestedKeepUserTurns: requested,
 		Explicit:               parsed.KeepUserTurnsExplicit,
 		SmartKeepTail:          settings.SmartKeepTail,
+		MinTokens:              policy.MinTokens,
+		MaxTokens:              policy.MaxTokens,
 		CharsPerToken:          calibration.CharsPerToken,
 	})
 	ownCut := BuildOwnCut(branchEntries, smartKeep.KeepUserTurns, settings.SkipCustomTypes)
@@ -158,6 +186,8 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 	// token-budget cut. An explicit keep:N is respected absolutely.
 	if ownCut.OK && !parsed.KeepUserTurnsExplicit {
 		ownCut = ApplyTailBudget(branchEntries, ownCut, ApplyTailBudgetOptions{
+			MaxTokens:       policy.MaxTokens,
+			OversizedFactor: policy.OversizedFactor,
 			CharsPerToken:   calibration.CharsPerToken,
 			SkipCustomTypes: settings.SkipCustomTypes,
 		})
@@ -247,6 +277,7 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 			FileOps:            fileOps,
 			SourceIndices:      sourceIndices,
 			TrackCommands:      settings.TrackCommands,
+			OriginalTask:       rootOriginalTaskFor(previousSummary, branchEntries, settings.SkipCustomTypes, globalIndexByID),
 		},
 		Ranking: &BriefRankingOptions{
 			MaxBriefChars:        int(jsRound(float64(RankedBriefBudgetTokens) * calibration.CharsPerToken)),
@@ -257,7 +288,7 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 
 	WriteDebugSnapshot(debugSnapshotPath, settings.Debug, compactionDebugSnapshot(
 		ownCut, reason, willRetry, agentMessages, convertedMessages, firstKeptEntryID,
-		branchEntries, tokensBefore, hasTokensBefore, calibration, summary,
+		branchEntries, tokensBefore, hasTokensBefore, calibration, summary, policy,
 	))
 
 	details := PiVccCompactionDetails{
@@ -289,6 +320,189 @@ func modelProviderOf(ctx sdk.Context) (provider string) {
 		}
 	}()
 	return ctx.ModelProvider()
+}
+
+// modelContextWindowOf reads the active model's context window from the host's
+// replicated model snapshot, falling back to the live context usage. A host
+// failure or panic degrades to 0 (the historical fixed budget).
+func modelContextWindowOf(ctx sdk.Context) (window int) {
+	defer func() {
+		if recover() != nil {
+			window = 0
+		}
+	}()
+	if info, err := ctx.GetModelInfo(); err == nil && info != nil && info.ContextWindow > 0 {
+		return info.ContextWindow
+	}
+	if usage, err := ctx.GetContextUsage(); err == nil && usage != nil && usage.ContextWindow > 0 {
+		return usage.ContextWindow
+	}
+	return 0
+}
+
+// sessionIDOf is `ctx.sessionManager.getSessionId()` with a nil-safety guard.
+func sessionIDOf(ctx sdk.Context) (id string) {
+	defer func() {
+		if recover() != nil {
+			id = ""
+		}
+	}()
+	if value, err := ctx.GetSessionID(); err == nil {
+		return value
+	}
+	return ""
+}
+
+// rootOriginalTaskFor supplies the root task only when a legacy (v0.2.0)
+// previous summary has no [Original Task] section yet. Otherwise it returns nil
+// so the merge keeps the previous anchor and never mistakes a later turn for
+// the original task.
+func rootOriginalTaskFor(previousSummary string, branchEntries []map[string]any, skipCustomTypes []string, globalIndexByID map[string]int) []string {
+	if previousSummary == "" || sectionOf(StripRecallNote(previousSummary), "Original Task") != "" {
+		return nil
+	}
+	return extractRootOriginalTask(branchEntries, skipCustomTypes, globalIndexByID)
+}
+
+// extractRootOriginalTask walks the branch from its root up to the first
+// compaction entry (entries past it are later turns, never the original task),
+// applies context_edit and skipCustomTypes, and extracts the first real user
+// task. In a pure unit test with no root history it yields nil.
+func extractRootOriginalTask(branchEntries []map[string]any, skipCustomTypes []string, globalIndexByID map[string]int) []string {
+	edits := collectContextEdits(branchEntries)
+	messages := make([]map[string]any, 0, 8)
+	sourceIndices := make([]int, 0, 8)
+	for _, entry := range branchEntries {
+		if entryField(entry, "type") == "compaction" {
+			break
+		}
+		id := entryField(entry, "id")
+		edit, hasEdit := edits[id]
+		if hasEdit && edit.omit {
+			continue
+		}
+		message := toLiveMessage(entry)
+		if message == nil {
+			continue
+		}
+		if hasEdit {
+			message = applyContextEditToMessage(message, edit)
+			if message == nil {
+				continue
+			}
+		}
+		if isSkippedCustom(message, skipCustomTypes) {
+			continue
+		}
+		converted := toLlmSafe(message)
+		if len(converted) == 0 {
+			continue
+		}
+		messages = append(messages, summarizerInputMessage(message, converted[0]))
+		sourceIndices = append(sourceIndices, lookupGlobalIndex(globalIndexByID, id))
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return ExtractOriginalTask(FilterNoise(Normalize(messages, sourceIndices)))
+}
+
+// contextNeedsRecallReminder self-checks the LLM context: a compactionSummary
+// must be present and no vcc_recall call may follow the last one.
+func contextNeedsRecallReminder(messages []any) bool {
+	lastCompaction := -1
+	for i, raw := range messages {
+		message, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if messageRole(message) == "compactionSummary" {
+			lastCompaction = i
+		}
+	}
+	if lastCompaction < 0 {
+		return false
+	}
+	for i := lastCompaction + 1; i < len(messages); i++ {
+		message, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if messageRole(message) == "custom" {
+			if customType, _ := message["customType"].(string); customType == RecallCommandType {
+				return false
+			}
+		}
+		if messageRole(message) == "toolResult" {
+			if name, _ := message["toolName"].(string); name == RecallToolName {
+				return false
+			}
+		}
+		for _, call := range ToolCallsOf(message) {
+			if call.Name == RecallToolName {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// appendPostCompactReminder appends the reminder to the last message of the
+// payload without mutating it. The returned slice is nil when the payload is
+// empty (nothing to attach to).
+func appendPostCompactReminder(messages []any) []any {
+	if len(messages) == 0 {
+		return nil
+	}
+	lastRaw := messages[len(messages)-1]
+	last, ok := lastRaw.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make([]any, 0, len(messages)+1)
+	out = append(out, messages[:len(messages)-1]...)
+	switch messageRole(last) {
+	case "toolResult", "user", "custom":
+		copied := shallowCopyMap(last)
+		copied["content"] = appendReminderToContent(last["content"])
+		out = append(out, copied)
+	case "compactionSummary", "branchSummary":
+		copied := shallowCopyMap(last)
+		summary, _ := last["summary"].(string)
+		copied["summary"] = summary + "\n\n" + PostCompactRecallReminder
+		out = append(out, copied)
+	default:
+		out = append(out, lastRaw)
+		out = append(out, map[string]any{
+			"role":       "custom",
+			"customType": PostCompactReminderCustomType,
+			"content":    PostCompactRecallReminder,
+			"display":    false,
+		})
+	}
+	return out
+}
+
+func shallowCopyMap(source map[string]any) map[string]any {
+	out := make(map[string]any, len(source)+1)
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
+}
+
+func appendReminderToContent(content any) any {
+	switch typed := content.(type) {
+	case string:
+		return typed + "\n\n" + PostCompactRecallReminder
+	case []any:
+		copied := make([]any, len(typed), len(typed)+1)
+		copy(copied, typed)
+		copied = append(copied, map[string]any{"type": "text", "text": "\n\n" + PostCompactRecallReminder})
+		return copied
+	default:
+		return "\n\n" + PostCompactRecallReminder
+	}
 }
 
 // providerSkipped is `settings.skipForProviders.some(p => p.toLowerCase() === provider.toLowerCase())`.
@@ -555,7 +769,7 @@ func tailEntries(branchEntries []map[string]any, count int) []any {
 }
 
 // compactionDebugSnapshot is the dbg payload of a successful compaction.
-func compactionDebugSnapshot(cut OwnCutResult, reason CompactionReason, willRetry bool, agentMessages, convertedMessages []map[string]any, firstKeptEntryID string, branchEntries []map[string]any, tokensBefore float64, hasTokensBefore bool, calibration TokenEstimateCalibration, summary string) map[string]any {
+func compactionDebugSnapshot(cut OwnCutResult, reason CompactionReason, willRetry bool, agentMessages, convertedMessages []map[string]any, firstKeptEntryID string, branchEntries []map[string]any, tokensBefore float64, hasTokensBefore bool, calibration TokenEstimateCalibration, summary string, policy TailBudgetPolicy) map[string]any {
 	cutIdx := -1
 	for i, entry := range branchEntries {
 		if entryField(entry, "id") == firstKeptEntryID {
@@ -588,6 +802,9 @@ func compactionDebugSnapshot(cut OwnCutResult, reason CompactionReason, willRetr
 	return map[string]any{
 		"usedOwnCut":          true,
 		"budgetCut":           string(cut.BudgetCut),
+		"contextWindow":       policy.ContextWindow,
+		"maxTailTokens":       policy.MaxTokens,
+		"oversizedTailFactor": policy.OversizedFactor,
 		"compaction":          map[string]any{"reason": string(reason), "willRetry": willRetry},
 		"messagesToSummarize": len(agentMessages),
 		"messagesPreviewHead": previewList(agentMessages, 3, false),

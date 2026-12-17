@@ -42,11 +42,18 @@ const RecallToolDescription = "Recall earlier parts of this session, including a
 	"Use it before saying the context is gone.\n" +
 	"\n" +
 	"Pick one per call:\n" +
+	"- after_compact: true: one-shot recovery pack after a compaction (original task, recent user turns, touched files, failed commands).\n" +
 	"- query: keyword search (regex works), 5 results per page.\n" +
 	"- range: [from, to]: entries #from..#to in order, 20 per page.\n" +
 	"- expand: [N, ...]: full text of those entries.\n" +
 	"- mode: 'touched': files worked on, with entry indices.\n" +
 	"- query '#N:path': file content from entry N ('#N:path:full' for all lines).\n" +
+	"\n" +
+	"After any compaction, follow the 3-step recall protocol:\n" +
+	"(1) call once with after_compact:true to recover the original task, recent user turns, touched files, and failed commands;\n" +
+	"(2) use query or mode:'touched' to locate specific #N indices when needed;\n" +
+	"(3) inspect only target entries via expand (1-2 indices) or '#N:path:offset:limit'.\n" +
+	"Never call with empty arguments or broad range spans to reread the whole session.\n" +
 	"\n" +
 	"Add to any of them:\n" +
 	"- page: next page of query, range or touched results.\n" +
@@ -57,12 +64,13 @@ const RecallToolDescription = "Recall earlier parts of this session, including a
 	"A result marked [ext:<type>] is a message an extension added (a background job\n" +
 	"result, a relayed chat message). It has no #N of its own and is shown under a\n" +
 	"neighbouring entry's; expand: [N] shows that entry and the message.\n" +
-	"Only the current session is searchable. One result is capped at 50 KB."
+	"Only the current session is searchable. One result is capped at 16 KB."
 
 // RecallToolPromptSnippet is tools/recall.ts's promptSnippet.
 const RecallToolPromptSnippet = "Recall earlier parts of this session before saying the context is gone. " +
-	"One per call: query (search), range:[from, to] (entries in order), expand:[N] (full text), " +
-	"mode:'touched' (files). #N is the number in summary refs like (#12)."
+	"After any compaction, call once with after_compact:true to recover the original task, recent turns, touched files and failed commands; " +
+	"then query or mode:'touched' for #N, and expand:[N] or '#N:path:offset:limit' to inspect only what you need. " +
+	"Never empty-call or reread the whole session. One result is capped at 16 KB."
 
 // PiVccCommandDescription is commands/pi-vcc.ts's command description.
 const PiVccCommandDescription = "Compact conversation with pi-vcc structured summary"
@@ -108,6 +116,10 @@ func RecallToolSchema() sdk.Schema {
 				"type":        "string",
 				"enum":        []any{"hybrid", "touched"},
 				"description": "hybrid (default) = normal recall; touched = files worked on, by path, with entry indices. The touched list misses files written via apply_patch (paths inside the diff) or bash redirects.",
+			},
+			"after_compact": map[string]any{
+				"type":        "boolean",
+				"description": "true = one-shot post-compaction recovery pack (original task, recent user turns, touched files, failed commands), capped at 7.5 KB. Runs alone; follow the 3-step recall protocol.",
 			},
 		},
 	}
@@ -316,13 +328,17 @@ var toolPagingHints = RecallPagingHints{
 // RegisterVccRecallCommand is commands/vcc-recall.ts registerVccRecallCommand().
 func RegisterVccRecallCommand(ext *sdk.Extension) {
 	ext.Command("pi-vcc-recall", VccRecallCommandDescription, func(ctx sdk.Context, args string) error {
+		extStateOf(ext).clearRecallPending()
 		sessionFile, err := ctx.GetSessionFile()
 		if err != nil || sessionFile == nil || *sessionFile == "" {
 			ctx.Notify("No session file available.", "error")
 			return nil
 		}
 		request := ParseCommandRequest(args)
-		view := OpenRecallViewWithSkip(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx}, LoadSettingsDefault().SkipCustomTypes)
+		settings := LoadSettingsDefault()
+		view := OpenRecallViewWithSkip(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx}, settings.SkipCustomTypes)
+		view.MaxOutputBytes = settings.RecallOutputBytes
+		view.PairedResultChars = settings.PairedResultChars
 		content := RunRecall(request, view, commandPagingHints)
 		trigger := true
 		return ctx.SendMessage(RecallCommandType, content, true, sdk.SendMessageOptions{TriggerTurn: &trigger})
@@ -346,12 +362,16 @@ func RegisterRecallTool(ext *sdk.Extension) {
 			return NormalizeToolParams(params), nil
 		},
 		Execute: func(ctx sdk.Context, params map[string]any) (any, error) {
+			extStateOf(ext).clearRecallPending()
 			sessionFile, err := ctx.GetSessionFile()
 			if err != nil || sessionFile == nil || *sessionFile == "" {
 				return sdk.ToolResult{Content: "No session file available."}, nil
 			}
 			request := ParseToolRequest(NormalizeToolParams(params))
-			view := OpenRecallViewWithSkip(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx}, LoadSettingsDefault().SkipCustomTypes)
+			settings := LoadSettingsDefault()
+			view := OpenRecallViewWithSkip(*sessionFile, request.Scope, sessionManagerAdapter{ctx: ctx}, settings.SkipCustomTypes)
+			view.MaxOutputBytes = settings.RecallOutputBytes
+			view.PairedResultChars = settings.PairedResultChars
 			return sdk.ToolResult{Content: RunRecall(request, view, toolPagingHints)}, nil
 		},
 	})

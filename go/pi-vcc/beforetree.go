@@ -92,6 +92,7 @@ func handleSessionBeforeTree(ctx sdk.Context, data map[string]any) any {
 			HasPreviousSummary: hasPreviousSummary,
 			PreviousSummary:    previousSummary,
 			TrackCommands:      settings.TrackCommands,
+			OriginalTask:       rootOriginalTaskFor(previousSummary, entriesToSummarize, settings.SkipCustomTypes, globalIndexByID),
 		},
 		Ranking: &BriefRankingOptions{
 			MaxBriefChars: 1100 * DefaultCharsPerToken,
