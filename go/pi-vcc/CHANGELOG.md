@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+面向 128k 上下文窗口的高频压缩场景：保留永不冲刷的原始任务锚点、按模型上下文窗口自适应尾部切分预算，并为 `vcc_recall` 增加一键精简恢复与 16 KB 护栏。
+
+### Added
+
+- **`[Original Task]` 锚点节（首节）**：新增 `ExtractOriginalTask`（上限 2400 字符），取首条真实用户任务，放行 `<USER_REQUEST>` 开头的任务书、折叠 `<skill>`、丢弃 `injected`/纯图片占位/合成工具包装标签；级联压缩时 `Original Task` 固定保留前序摘要锚点（`mergeHeaderSection` 永不冲刷），旧版 `v0.2.0` 摘要升级时由分支根节点补齐真实首条任务。
+- **128k 友好尾部预算**：`ResolveTailBudgetPolicy` 读取 `ctx.GetModelInfo()`（回退 `ctx.GetContextUsage()`）的 `contextWindow`：`<= 160000` 时 `MaxTokens = clamp(window/8, 4000, 25000)`、`OversizedFactor = 1.5`（`131072 -> 16384 * 1.5 = 24576`）；`200k`/`1M`/未知窗口保持 `25000 * 2.5 = 62500`。
+- **`vcc_recall` `after_compact: true` 恢复包**：独立 `aftercompact.go` 组装四段式恢复包（首条任务原文 <= 3200 B、压缩前最后 5 条非注入用户消息、带 `[created]`/`[modified]`/`[read]` 与 `#N` 的 touched 文件清单 <= 15、零 stdout 的最近失败/非零退出命令 <= 8），硬顶 7680 B；兼容 `afterCompact`、`mode:"after_compact"`、`/pi-vcc-recall after_compact` 输入。
+- **可选配置项**：`maxSmartTailTokens`、`oversizedTailFactor`、`recallOutputBytes`、`pairedResultChars`（fail-closed 校验；缺省时不写入脚手架默认块，自动跟随模型窗口）。
+- **压缩后未召回提醒**：`EventSessionCompact` 置位实例级水位线（`sync.Mutex` + sessionID 绑定 + 3 次熔断），`EventContext` 在末条消息浅拷贝追加单行 `<system-reminder>`（不改写持久化会话、不新增角色轮次），调用一次 `vcc_recall` 或 `/pi-vcc-recall` 立即清除；上下文无 `compactionSummary` 或其后已召回时自检清除。
+
+### Changed
+
+- **默认召回上限收紧**：`RecallOutputBytes` 从 50 KB 收紧为 16 KB、`PairedResultChars` 从 4000 收紧为 2000，支持 `RecallView` 与配置覆盖。
+- **`RecallNote` 三段式回查协议**：保留上游逐字前缀、全文不含 `[`；`StripRecallNote` 兼容剥离 `v0.2.0` 旧尾注。
+- **`vcc_recall` 工具描述与 schema**：新增 `after_compact` 布尔参数与三段式回查协议说明，强调禁止空参或大跨度 `range` 全篇重读。
+- **诊断报告**：`report.go` 的节计数与 `request` 探针同步支持 `Original Task`。
+
 ## [0.2.0] - 2026-12-09
 
 同步上游 `@sting8k/pi-vcc` 从 `0.11.2` 至 `0.13.1`（覆盖 `0.12.0`、`0.12.1`、`0.13.0`、`0.13.1` 四个版本），继续原生保留 `ctx-run` 命令追踪与 `recall-note` 尾注两个本地补丁。当前验证宿主环境为 `pig: 0.9.0`（固定上游 `pi: 1.7.0`）。
@@ -54,6 +73,7 @@
 - 上游尚未合并的 PR（`#41`、`#61`、`#62`、`#65`、`#66`）未包含在本版本中。
 - 中文/CJK 短句词数统计采用近似算法，极少数两字短句与 `Intl.Segmenter` 存在分歧；工具参数名按字典序输出。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.2.0...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.0...HEAD
+[0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.2.0...go/pi-vcc/v0.3.0
 [0.2.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.1.0...go/pi-vcc/v0.2.0
 [0.1.0]: https://github.com/dorokuma/pi-extensions/releases/tag/go/pi-vcc/v0.1.0

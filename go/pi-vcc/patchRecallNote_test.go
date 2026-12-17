@@ -15,9 +15,13 @@ import (
 // patchSep is verify.mjs's SEP.
 const patchSep = "\n\n---\n\n"
 
-// patchAdded is verify.mjs's ADDED: the sentence the patch appends.
-const patchAdded = "After any compaction, first call vcc_recall to pull this task's original instructions " +
-	"(the first user message) back before continuing; never judge whether it is needed."
+// patchAdded is verify.mjs's ADDED: the sentence the patch appends after the
+// upstream recall note.
+const patchAdded = "After any compaction, follow the 3-step recall protocol: " +
+	"(1) call `vcc_recall` once with `after_compact:true` to recover the original task, recent user turns, touched files, and failed commands; " +
+	"(2) use `query` or `mode:'touched'` to locate specific `#N` indices when needed; " +
+	"(3) inspect only target entries via `expand` (1-2 indices) or `#N:path:offset:limit`. " +
+	"Never call `vcc_recall` with empty arguments or broad `range` spans to reread the whole session."
 
 // upstreamRecallNote is the UNPATCHED 0.10.2 RECALL_NOTE, taken verbatim from
 // the archived original at
@@ -53,10 +57,17 @@ func buildNoteRe(note string) *regexp.Regexp {
 func TestRecallNoteExactValue(t *testing.T) {
 	want := "Use `vcc_recall` to search for prior work, decisions, and context from before this summary. " +
 		"Do not redo work already completed." +
-		" After any compaction, first call vcc_recall to pull this task's original instructions " +
-		"(the first user message) back before continuing; never judge whether it is needed."
+		" After any compaction, follow the 3-step recall protocol: " +
+		"(1) call `vcc_recall` once with `after_compact:true` to recover the original task, recent user turns, touched files, and failed commands; " +
+		"(2) use `query` or `mode:'touched'` to locate specific `#N` indices when needed; " +
+		"(3) inspect only target entries via `expand` (1-2 indices) or `#N:path:offset:limit`. " +
+		"Never call `vcc_recall` with empty arguments or broad `range` spans to reread the whole session."
 	if RecallNote != want {
 		t.Fatalf("RecallNote = %q\nwant %q", RecallNote, want)
+	}
+	// The note must never carry a '[' so wrapping cannot add a '['-anchored line.
+	if strings.Contains(RecallNote, "[") {
+		t.Fatalf("RecallNote contains '[': %q", RecallNote)
 	}
 }
 
@@ -326,6 +337,20 @@ func TestStripRecallNote_RemovesStackedCopies(t *testing.T) {
 		t.Fatalf("a stacked note survived the strip:\n%s", stripped)
 	}
 	if !strings.Contains(stripped, "[Session Goal]") {
+		t.Fatalf("the strip removed section content:\n%s", stripped)
+	}
+}
+
+// TestStripRecallNote_RemovesLegacyV020Note pins the v0.3.0 upgrade path: a
+// summary stored by v0.2.0 loses its stale tail on the next merge.
+func TestStripRecallNote_RemovesLegacyV020Note(t *testing.T) {
+	legacy := legacyV020RecallNote
+	stored := WrapLongLinesDefault("[Files And Changes]\n- Modified: a.go" + patchSep + legacy)
+	stripped := StripRecallNote(stored)
+	if strings.Contains(stripped, "vcc_recall") {
+		t.Fatalf("the legacy note survived the strip:\n%s", stripped)
+	}
+	if !strings.Contains(stripped, "[Files And Changes]") {
 		t.Fatalf("the strip removed section content:\n%s", stripped)
 	}
 }

@@ -393,7 +393,7 @@ func TestRunRecall_DrillDownOffPathNote(t *testing.T) {
 	}
 }
 
-// ── the 50 KB UTF-8 byte output cap (recall-run.ts capOutput, 0.12.1 #68) ─
+// ── the 16 KB UTF-8 byte output cap (recall-run.ts capOutput, v0.3.0) ───
 
 func TestCapOutput_UnderAndAtLimitUnchanged(t *testing.T) {
 	under := strings.Repeat("a", RecallOutputBytes-1)
@@ -413,7 +413,7 @@ func TestCapOutput_ClipsOverLimitInBytes(t *testing.T) {
 		" of "+jsNumberString(float64(RecallOutputBytes+1))+" bytes") {
 		t.Fatalf("the clip warning is missing:\n%.200s", got)
 	}
-	if !strings.HasSuffix(got, "\n...[clipped at 50 KB]") {
+	if !strings.HasSuffix(got, "\n...[clipped at 16 KB]") {
 		t.Fatalf("the tail marker is missing:\n%s", got[len(got)-120:])
 	}
 	if len(got) > RecallOutputBytes+300 {
@@ -461,7 +461,7 @@ func TestRunRecall_ExpandCapsAt50KB(t *testing.T) {
 	if !strings.HasPrefix(out, "Warning: output clipped at ") {
 		t.Fatalf("an expand over 50 KB was not clipped:\n%.200s", clip(out, 200))
 	}
-	if !strings.HasSuffix(out, "\n...[clipped at 50 KB]") {
+	if !strings.HasSuffix(out, "\n...[clipped at 16 KB]") {
 		t.Fatalf("the tail marker is missing:\n%s", clip(out[len(out)-min(len(out), 120):], 120))
 	}
 	// The warning and marker add a bounded amount around the capped body.
@@ -517,7 +517,7 @@ func TestRunRecall_CapsA600KBSingleLine(t *testing.T) {
 	if !strings.HasPrefix(out, "Warning: output clipped at ") {
 		t.Fatalf("a ~600 KB entry was not clipped:\n%.200s", clip(out, 200))
 	}
-	if !strings.HasSuffix(out, "\n...[clipped at 50 KB]") {
+	if !strings.HasSuffix(out, "\n...[clipped at 16 KB]") {
 		t.Fatalf("the tail marker is missing:\n%s", clip(out[len(out)-min(len(out), 120):], 120))
 	}
 	if jsLen(out) > RecallOutputBytes+512 {

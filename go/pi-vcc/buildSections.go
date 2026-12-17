@@ -12,6 +12,12 @@ type BuildSectionsInput struct {
 	FileOps *FileOps
 	// TrackCommands names the commands to record in [Tracked Commands].
 	TrackCommands []string
+	// SkipOriginalTask keeps [Original Task] out of the fresh sections; used on
+	// a cascading merge, where the previous summary's anchor is authoritative.
+	SkipOriginalTask bool
+	// OriginalTaskOverride supplies the root task for a legacy (v0.2.0)
+	// previous summary that has no [Original Task] section yet.
+	OriginalTaskOverride []string
 }
 
 // formatFileActivity is build-sections.ts formatFileActivity(): the files
@@ -44,7 +50,12 @@ func BuildSections(input BuildSectionsInput) SectionData {
 	if input.BriefBlocks != nil {
 		briefBlocks = input.BriefBlocks
 	}
+	originalTask := input.OriginalTaskOverride
+	if len(originalTask) == 0 && !input.SkipOriginalTask {
+		originalTask = ExtractOriginalTask(input.Blocks)
+	}
 	return SectionData{
+		OriginalTask:    originalTask,
 		FilesAndChanges: formatFileActivity(input.Blocks, input.FileOps),
 		Commits:         FormatCommits(ExtractCommits(input.Blocks), 8),
 		UserMessages:    KeepNewestUserMessages(ExtractUserMessages(input.Blocks)),

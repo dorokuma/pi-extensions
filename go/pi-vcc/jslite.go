@@ -1,6 +1,6 @@
 // Package pivcc is a Go port of @sting8k/pi-vcc 0.13.1 (an algorithmic
-// conversation compactor for pi) plus the two local patches that ship with it
-// on eqi12:
+// conversation compactor for pi) plus the local patches and enhancements that
+// ship with it on eqi12:
 //
 //   - pi-vcc-0.9.0-ctx-run: trackCommands reads command text from every
 //     tool_call block (args.command, args.argv, args.commands), not only from
@@ -8,6 +8,10 @@
 //   - pi-vcc-0.10.0-recall-note: RECALL_NOTE carries the extra sentence that
 //     tells the model to recall this task's original instructions after every
 //     compaction (format.go).
+//   - v0.3.0 (local): an immutable [Original Task] anchor, a contextWindow-
+//     adaptive tail budget (128k-friendly), `vcc_recall` after_compact:true
+//     with a 16 KB default result cap and a 3-step recall protocol, and a
+//     one-line post-compaction recall reminder over EventContext.
 //
 // The port's own tests pin both exact TS parity and the few deliberate
 // Go-specific deviations (deterministic key sorting and PiG config resolution).

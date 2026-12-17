@@ -18,7 +18,14 @@ const (
 	// userMessagesKept is user-messages.ts USER_MESSAGES_KEPT: how many of the
 	// newest messages [User Messages] keeps.
 	userMessagesKept = 15
+	// OriginalTaskMaxChars caps [Original Task] in UTF-16 code units (~600-800
+	// tokens), keeping the anchor small enough for 128k windows.
+	OriginalTaskMaxChars = 2400
 )
+
+// toolInjectedTagRe matches synthetic non-user tool/peer wrappers that are not
+// the user's task prompt. <USER_REQUEST>, <task>, <context>, etc. are allowed.
+var toolInjectedTagRe = mustCompile(`^<(?:peer_message|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr)\b`)
 
 // userMessageWordCount is user-messages.ts wordCount(): the number of
 // `new Intl.Segmenter(undefined, { granularity: "word" })` segments that contain
@@ -130,7 +137,9 @@ func isSyllabicScript(r rune) bool {
 func userLine(text string) string {
 	rest, skills := replaceSkillBlocks(text, func(string) string { return " " })
 	rest = collapseWhitespace(rest)
-	if strings.HasPrefix(rest, "<") || userMessageWordCount(rest) < 2 {
+	// A dispatch-agent task book often opens with <USER_REQUEST>; only the
+	// synthetic tool/peer wrappers are dropped.
+	if (strings.HasPrefix(rest, "<") && !strings.HasPrefix(rest, "<USER_REQUEST")) || userMessageWordCount(rest) < 2 {
 		return ""
 	}
 	if len(skills) > 0 {
@@ -157,6 +166,93 @@ func KeepNewestUserMessages(lines []string) []string {
 		seq = seq[len(seq)-userMessagesKept:]
 	}
 	return seq
+}
+
+// ExtractOriginalTask returns the session's first real user task, formatted as
+// the [Original Task] section's items (v0.3.0). It skips injected blocks,
+// pure image placeholders and synthetic tool/peer wrappers, but never filters
+// a task book that opens with <USER_REQUEST>. Each returned item is one
+// non-empty line; the first line keeps the (#N) ref and any [skill: ...] tag.
+// The total is capped at OriginalTaskMaxChars UTF-16 code units.
+func ExtractOriginalTask(blocks []NormalizedBlock) []string {
+	for _, block := range blocks {
+		if block.Kind != KindUser || block.Injected {
+			continue
+		}
+		rest, skills := replaceSkillBlocks(block.Text, func(string) string { return " " })
+		trimmed := jsTrimSpace(rest)
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[image: ") && strings.HasSuffix(trimmed, "]") {
+			continue
+		}
+		if toolInjectedTagRe.MatchString(trimmed) {
+			continue
+		}
+		if userMessageWordCount(trimmed) < 2 {
+			continue
+		}
+		return formatOriginalTask(rest, skills, block)
+	}
+	return nil
+}
+
+// formatOriginalTask renders one task block as section items: one trimmed line
+// per item, no blank lines (a blank line would cut the section at sectionOf),
+// with the (#N) ref and [skill: ...] tag pinned to the first line so truncation
+// can never lose them.
+func formatOriginalTask(rest string, skills []string, block NormalizedBlock) []string {
+	lines := make([]string, 0, 8)
+	for _, rawLine := range jsSplitLines(rest) {
+		line := jsTrimSpace(horizontalSpaceRe.ReplaceAllString(rawLine, " "))
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	indexText := ""
+	if len(skills) > 0 {
+		lines[0] = "[skill: " + strings.Join(skills, ", ") + "] " + lines[0]
+	}
+	if block.HasSource && block.SourceIndex >= 0 {
+		indexText = jsNumberString(float64(block.SourceIndex))
+		lines[0] = "(#" + indexText + ") " + lines[0]
+	}
+
+	out := make([]string, 0, len(lines)+1)
+	used := 0
+	truncated := false
+	for i, line := range lines {
+		cost := jsLen(line)
+		if i > 0 {
+			cost++
+		}
+		if used+cost <= OriginalTaskMaxChars {
+			out = append(out, line)
+			used += cost
+			continue
+		}
+		remaining := OriginalTaskMaxChars - used
+		if i > 0 {
+			remaining--
+		}
+		if remaining >= 40 {
+			out = append(out, Clip(line, remaining))
+		}
+		truncated = true
+		break
+	}
+	if truncated {
+		if indexText != "" {
+			out = append(out, "… (truncated at 2400 chars; call vcc_recall with after_compact:true or expand:["+indexText+"] for full task)")
+		} else {
+			out = append(out, "… (truncated at 2400 chars; call vcc_recall with after_compact:true for full task)")
+		}
+	}
+	return out
 }
 
 // ExtractUserMessages is user-messages.ts extractUserMessages(): what the user

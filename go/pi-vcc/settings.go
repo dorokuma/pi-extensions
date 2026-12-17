@@ -2,6 +2,7 @@ package pivcc
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,16 @@ type PiVccSettings struct {
 	SkipCustomTypes []string
 	// TrackCommands lists command names to remember across compactions.
 	TrackCommands []string
+	// MaxSmartTailTokens overrides the smart keep-tail ceiling; 0 means
+	// auto-adaptive by the model's context window (v0.3.0).
+	MaxSmartTailTokens int
+	// OversizedTailFactor overrides the oversized-tail cut factor; 0 means
+	// auto-adaptive by the model's context window (v0.3.0).
+	OversizedTailFactor float64
+	// RecallOutputBytes caps one recall result in UTF-8 bytes (default 16 KB).
+	RecallOutputBytes int
+	// PairedResultChars clips the tool result shown beside an expanded call.
+	PairedResultChars int
 }
 
 // DefaultSettings is settings.ts DEFAULT_SETTINGS. Key order matches the TS
@@ -41,6 +52,10 @@ func DefaultSettings() PiVccSettings {
 		SkipForProviders:          []string{},
 		SkipCustomTypes:           []string{},
 		TrackCommands:             []string{},
+		MaxSmartTailTokens:        0,
+		OversizedTailFactor:       0,
+		RecallOutputBytes:         RecallOutputBytes,
+		PairedResultChars:         PairedResultChars,
 	}
 }
 
@@ -170,7 +185,63 @@ func mergeSettings(base PiVccSettings, parsed map[string]any) PiVccSettings {
 	if value, present := parsed["debug"]; present {
 		base.Debug = jsonTruthy(value)
 	}
+	if number, ok := finitePositiveNumber(parsed, "maxSmartTailTokens"); ok {
+		base.MaxSmartTailTokens = clampInt(int(number), 1000, 200000)
+	}
+	if number, ok := finitePositiveNumber(parsed, "oversizedTailFactor"); ok {
+		base.OversizedTailFactor = clampFloat(number, 1.0, 10.0)
+	}
+	if number, ok := finitePositiveNumber(parsed, "recallOutputBytes"); ok {
+		base.RecallOutputBytes = clampInt(int(number), 4096, 204800)
+	}
+	if number, ok := finitePositiveNumber(parsed, "pairedResultChars"); ok {
+		base.PairedResultChars = clampInt(int(number), 500, 50000)
+	}
 	return base
+}
+
+// finitePositiveNumber reads an optional numeric setting, rejecting bools,
+// strings, NaN/Inf and non-positive values (fail-closed: keep the default).
+func finitePositiveNumber(parsed map[string]any, key string) (float64, bool) {
+	value, present := parsed[key]
+	if !present {
+		return 0, false
+	}
+	var number float64
+	switch typed := value.(type) {
+	case float64:
+		number = typed
+	case int:
+		number = float64(typed)
+	default:
+		return 0, false
+	}
+	if math.IsNaN(number) || math.IsInf(number, 0) || number <= 0 {
+		return 0, false
+	}
+	return number, true
+}
+
+// clampInt bounds value to [low, high].
+func clampInt(value, low, high int) int {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
+}
+
+// clampFloat bounds value to [low, high].
+func clampFloat(value, low, high float64) float64 {
+	if value < low {
+		return low
+	}
+	if value > high {
+		return high
+	}
+	return value
 }
 
 // jsonTruthy is JS truthiness for a JSON value.

@@ -13,12 +13,74 @@ import (
 //	let lastStats: CompactionStats | null = null;
 //	let lastCompactWasPiVcc = false;
 //	let pendingFollowUpPrompt: string | null = null;
+//
+// MaxPostCompactReminderInjections caps how many LLM requests a post-compaction
+// recall reminder is appended to before the watermark gives up (a restricted
+// session may never be able to call vcc_recall).
+const MaxPostCompactReminderInjections = 3
+
 type extensionState struct {
 	mu                  sync.Mutex
 	lastStats           *CompactionStats
 	lastCompactWasPiVcc bool
 	pendingFollowUp     string
 	hasPendingFollowUp  bool
+
+	// Post-compaction recall watermark (v0.3.0): armed when a pi-vcc
+	// compaction lands, cleared by the first vcc_recall call.
+	recallPending            bool
+	recallPendingSessionID   string
+	recallReminderInjections int
+}
+
+// armRecallPending arms the post-compaction recall reminder for a session.
+func (s *extensionState) armRecallPending(sessionID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recallPending = true
+	s.recallPendingSessionID = sessionID
+	s.recallReminderInjections = 0
+}
+
+// clearRecallPending disarms the post-compaction recall reminder.
+func (s *extensionState) clearRecallPending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recallPending = false
+	s.recallPendingSessionID = ""
+	s.recallReminderInjections = 0
+}
+
+// isRecallPending reports whether a compaction awaits a vcc_recall call.
+func (s *extensionState) isRecallPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recallPending
+}
+
+// consumeRecallReminderSlot takes one reminder injection slot. A session switch
+// (both ids known and different) or reaching the injection cap clears the
+// watermark and returns false.
+func (s *extensionState) consumeRecallReminderSlot(currentSessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.recallPending {
+		return false
+	}
+	if s.recallPendingSessionID != "" && currentSessionID != "" && s.recallPendingSessionID != currentSessionID {
+		s.recallPending = false
+		s.recallPendingSessionID = ""
+		s.recallReminderInjections = 0
+		return false
+	}
+	if s.recallReminderInjections >= MaxPostCompactReminderInjections {
+		s.recallPending = false
+		s.recallPendingSessionID = ""
+		s.recallReminderInjections = 0
+		return false
+	}
+	s.recallReminderInjections++
+	return true
 }
 
 var (

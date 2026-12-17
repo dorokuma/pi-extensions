@@ -101,6 +101,9 @@ const (
 
 // SectionData is src/sections.ts SectionData: everything formatSummary renders.
 type SectionData struct {
+	// OriginalTask is the session's first real user task, kept immutable across
+	// cascading compactions (v0.3.0).
+	OriginalTask    []string
 	FilesAndChanges []string
 	Commits         []string
 	// UserMessages is the newest user messages.

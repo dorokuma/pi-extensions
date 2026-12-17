@@ -27,6 +27,8 @@ const (
 	ActionSearch RecallActionKind = "search"
 	// ActionRecent lists the most recent entries.
 	ActionRecent RecallActionKind = "recent"
+	// ActionAfterCompact is the one-shot post-compaction recovery pack (v0.3.0).
+	ActionAfterCompact RecallActionKind = "after_compact"
 )
 
 // RecallAction is recall-request.ts RecallAction: exactly one per call.
@@ -71,6 +73,7 @@ const DroppedKey = "_vccDropped"
 // knownParams is recall-request.ts KNOWN_PARAMS.
 var knownParams = map[string]bool{
 	"query": true, "range": true, "expand": true, "page": true, "scope": true, "mode": true,
+	"after_compact": true,
 }
 
 // toIndex is recall-request.ts toIndex(): 12, "12", "#12", " 12 " -> 12.
@@ -150,10 +153,19 @@ func NormalizeToolParams(raw any) map[string]any {
 		delete(params, key)
 	}
 
-	for key := range object {
-		if !knownParams[key] && key != DroppedKey {
-			drop(key, "not a vcc_recall param")
+	// Camel-case alias for after_compact (agy-style callers), repaired silently.
+	if value, present := params["afterCompact"]; present {
+		if _, hasSnake := params["after_compact"]; !hasSnake {
+			params["after_compact"] = value
 		}
+		delete(params, "afterCompact")
+	}
+
+	for key := range object {
+		if key == "afterCompact" || key == DroppedKey || knownParams[key] {
+			continue
+		}
+		drop(key, "not a vcc_recall param")
 	}
 
 	if value, present := params["page"]; present {
@@ -255,6 +267,23 @@ func NormalizeToolParams(raw any) map[string]any {
 		params["scope"] = mode
 		delete(params, "mode")
 	}
+	if mode, _ := params["mode"].(string); mode == "after_compact" || mode == "after-compact" || mode == "aftercompact" {
+		if _, has := params["after_compact"]; !has {
+			params["after_compact"] = true
+		}
+		delete(params, "mode")
+	}
+	if value, present := params["after_compact"]; present {
+		if truthy, ok := afterCompactParamValue(value); ok {
+			if truthy {
+				params["after_compact"] = true
+			} else {
+				delete(params, "after_compact")
+			}
+		} else {
+			drop("after_compact", "use true or leave it out")
+		}
+	}
 	if scope, present := params["scope"]; present {
 		if text, _ := scope.(string); text != "lineage" && text != "all" {
 			drop("scope", "use 'lineage' or 'all'")
@@ -279,6 +308,37 @@ func NormalizeToolParams(raw any) map[string]any {
 		params[DroppedKey] = items
 	}
 	return params
+}
+
+// afterCompactParamValue reads after_compact's accepted truthy/falsy shapes:
+// bool, "true"/"false", 1/0 (float64 or int). Anything else fails closed.
+func afterCompactParamValue(value any) (bool, bool) {
+	switch typed := value.(type) {
+	case bool:
+		return typed, true
+	case string:
+		switch strings.ToLower(jsTrimSpace(typed)) {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	case float64:
+		if typed == 1 {
+			return true, true
+		}
+		if typed == 0 {
+			return false, true
+		}
+	case int:
+		if typed == 1 {
+			return true, true
+		}
+		if typed == 0 {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // jsonLiteral renders a value for the "(why)" note the way JSON.stringify does.
@@ -330,13 +390,15 @@ func ParseToolRequest(params map[string]any) RecallRequest {
 	}
 
 	touched := NormalizeRecallMode(params["mode"]) == ModeTouched
+	afterCompact, _ := params["after_compact"].(bool)
 
 	set := map[string]bool{
-		"query":   trimmedQuery != "",
-		"expand":  len(indices) > 0,
-		"range":   hasRange,
-		"page":    page > 1,
-		"touched": touched,
+		"query":         trimmedQuery != "",
+		"expand":        len(indices) > 0,
+		"range":         hasRange,
+		"page":          page > 1,
+		"touched":       touched,
+		"after_compact": afterCompact,
 	}
 
 	var dropped []string
@@ -347,7 +409,7 @@ func ParseToolRequest(params map[string]any) RecallRequest {
 	}
 
 	req := func(action RecallAction, uses ...string) RecallRequest {
-		order := []string{"query", "expand", "range", "page", "touched"}
+		order := []string{"after_compact", "query", "expand", "range", "page", "touched"}
 		ignored := make([]string, 0, 2)
 		for _, key := range order {
 			if !set[key] {
@@ -376,6 +438,9 @@ func ParseToolRequest(params map[string]any) RecallRequest {
 		return out
 	}
 
+	if afterCompact {
+		return req(RecallAction{Kind: ActionAfterCompact}, "after_compact")
+	}
 	if trimmedQuery != "" {
 		if target := ParseDrillDown(trimmedQuery); target != nil {
 			return req(RecallAction{Kind: ActionDrill, Drill: target}, "query")
@@ -427,6 +492,10 @@ func ParseCommandRequest(args string) RecallRequest {
 	query := jsTrimSpace(pageRe.ReplaceAllString(text, ""))
 	if query == "" {
 		return RecallRequest{Scope: scope, Action: RecallAction{Kind: ActionRecent}}
+	}
+	switch strings.ToLower(query) {
+	case "after_compact", "after-compact", "aftercompact":
+		return RecallRequest{Scope: scope, Action: RecallAction{Kind: ActionAfterCompact}}
 	}
 	return RecallRequest{Scope: scope, Action: RecallAction{Kind: ActionSearch, Query: query, Page: page}}
 }

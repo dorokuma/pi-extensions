@@ -21,6 +21,9 @@ type CompileInput struct {
 	SourceIndices []int
 	// TrackCommands threads PiVccSettings.TrackCommands into the summary.
 	TrackCommands []string
+	// OriginalTask supplies the root task when a legacy (v0.2.0) previous
+	// summary is upgraded on its next compaction.
+	OriginalTask []string
 }
 
 // RankedCompileInput is summarize.ts RankedCompileInput.
@@ -33,7 +36,7 @@ type RankedCompileInput struct {
 // A section missing here is dropped on merge, e.g. [Session Goal] or
 // [Early Session Requests] from an older version.
 var headerNames = []string{
-	"Files And Changes", "Commits", "Tracked Commands", "User Messages",
+	"Original Task", "Files And Changes", "Commits", "Tracked Commands", "User Messages",
 }
 
 // summarySeparator is summarize.ts SEPARATOR.
@@ -182,6 +185,10 @@ func mergeHeaderSection(header, prev, fresh string) string {
 		return fresh
 	}
 	if fresh == "" {
+		return prev
+	}
+	if header == "Original Task" {
+		// Keep the session's original task immutable across cascading compactions.
 		return prev
 	}
 	if header == "Files And Changes" {
@@ -459,6 +466,25 @@ type compileWithBriefBlocksOptions struct {
 	preserveFreshBriefOnMerge bool
 }
 
+// buildSectionsInputFor assembles the section input, pinning the previous
+// summary's [Original Task] on a cascading merge and supplying the root task
+// only when a legacy summary lacks the anchor.
+func buildSectionsInputFor(input CompileInput, blocks, briefBlocks []NormalizedBlock, prev string) BuildSectionsInput {
+	out := BuildSectionsInput{
+		Blocks:        blocks,
+		BriefBlocks:   briefBlocks,
+		FileOps:       input.FileOps,
+		TrackCommands: input.TrackCommands,
+	}
+	if prev != "" {
+		out.SkipOriginalTask = true
+		if sectionOf(prev, "Original Task") == "" && len(input.OriginalTask) > 0 {
+			out.OriginalTaskOverride = input.OriginalTask
+		}
+	}
+	return out
+}
+
 // compileWithBriefBlocks is summarize.ts compileWithBriefBlocks(): normalize,
 // filter noise, build the sections, format, strip any stale RECALL_NOTE from
 // the previous summary, merge, and append RECALL_NOTE once.
@@ -478,12 +504,7 @@ func compileWithBriefBlocks(input CompileInput, options compileWithBriefBlocksOp
 	if options.capFreshBrief != nil {
 		capFresh = *options.capFreshBrief
 	}
-	data := BuildSections(BuildSectionsInput{
-		Blocks:        blocks,
-		BriefBlocks:   briefBlocks,
-		FileOps:       input.FileOps,
-		TrackCommands: input.TrackCommands,
-	})
+	data := BuildSections(buildSectionsInputFor(input, blocks, briefBlocks, prev))
 	fresh := FormatSummary(data, FormatSummaryOptions{CapBriefTranscript: &capFresh})
 	merged := fresh
 	if prev != "" {
@@ -537,10 +558,24 @@ func buildRecallNoteRe(note string) *regexp.Regexp {
 // recallNoteRe is the module's compiled RECALL_NOTE_RE.
 var recallNoteRe = buildRecallNoteRe(RecallNote)
 
+// legacyV020RecallNote is the v0.2.0 RECALL_NOTE (the recall-note patch on top
+// of the upstream 0.10.2 text), kept so an upgraded session's stored summary
+// loses its stale tail on the next merge.
+const legacyV020RecallNote = upstreamRecallNotePrefix + " " +
+	"After any compaction, first call vcc_recall to pull this task's original instructions " +
+	"(the first user message) back before continuing; never judge whether it is needed."
+
+// legacyV020RecallNoteRe is the module's compiled legacy RECALL_NOTE_RE.
+var legacyV020RecallNoteRe = buildRecallNoteRe(legacyV020RecallNote)
+
 // StripRecallNote is summarize.ts stripRecallNote(): remove every RECALL_NOTE
-// from a previous summary before merging, so the note never stacks.
+// from a previous summary before merging, so the note never stacks. It also
+// strips the v0.2.0 note (but not the unpatched upstream sentence, which stays
+// as ordinary brief text).
 func StripRecallNote(text string) string {
-	return jsTrimRightSpace(recallNoteRe.ReplaceAllString(text, "\n\n"))
+	out := recallNoteRe.ReplaceAllString(text, "\n\n")
+	out = legacyV020RecallNoteRe.ReplaceAllString(out, "\n\n")
+	return jsTrimRightSpace(out)
 }
 
 // sortInts sorts an int slice ascending.

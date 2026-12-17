@@ -16,11 +16,12 @@ const (
 	// RecentCount is recall-run.ts RECENT_COUNT.
 	RecentCount = 25
 	// PairedResultChars is recall-run.ts PAIRED_RESULT_CHARS: the clip for a tool
-	// result shown alongside an expanded call.
-	PairedResultChars = 4000
-	// RecallOutputBytes is recall-run.ts RECALL_OUTPUT_BYTES: the ceiling for one
-	// recall result in UTF-8 bytes, as Pi's read tool counts its 50 KB (#68).
-	RecallOutputBytes = 50 * 1024
+	// result shown alongside an expanded call. v0.3.0 tightened it from 4000 to
+	// 2000 to protect 128k windows.
+	PairedResultChars = 2000
+	// RecallOutputBytes is the ceiling for one recall result in UTF-8 bytes. v0.3.0
+	// tightened it from 50 KB to 16 KB (about 4k-5k tokens).
+	RecallOutputBytes = 16 * 1024
 )
 
 // offPathNote is recall-run.ts OFF_PATH_NOTE.
@@ -31,13 +32,17 @@ type RecallView struct {
 	SessionFile     string
 	Scope           RecallScope
 	SkipCustomTypes []string
-	manager         LineageSessionManager
-	lineageIDs      map[string]bool
-	fullCache       *LoadedMessages
-	partialCache    *LoadedMessages
-	wide            *RecallView
-	turn            map[int]bool
-	turnComputed    bool
+	// MaxOutputBytes and PairedResultChars override the package defaults when > 0
+	// (settings.go recallOutputBytes / pairedResultChars).
+	MaxOutputBytes    int
+	PairedResultChars int
+	manager           LineageSessionManager
+	lineageIDs        map[string]bool
+	fullCache         *LoadedMessages
+	partialCache      *LoadedMessages
+	wide              *RecallView
+	turn              map[int]bool
+	turnComputed      bool
 }
 
 // OpenRecallView is recall-run.ts openRecallView() with no skipCustomTypes.
@@ -83,8 +88,26 @@ func (v *RecallView) Widen() *RecallView {
 	}
 	if v.wide == nil {
 		v.wide = OpenRecallViewWithSkip(v.SessionFile, ScopeAll, v.manager, v.SkipCustomTypes)
+		v.wide.MaxOutputBytes = v.MaxOutputBytes
+		v.wide.PairedResultChars = v.PairedResultChars
 	}
 	return v.wide
+}
+
+// maxOutputBytes is the effective per-result byte ceiling.
+func (v *RecallView) maxOutputBytes() int {
+	if v.MaxOutputBytes > 0 {
+		return v.MaxOutputBytes
+	}
+	return RecallOutputBytes
+}
+
+// pairedResultChars is the effective paired-result clip.
+func (v *RecallView) pairedResultChars() int {
+	if v.PairedResultChars > 0 {
+		return v.PairedResultChars
+	}
+	return PairedResultChars
 }
 
 // CurrentTurn is recall-run.ts RecallView.currentTurn(): the `#N` of the turn in
@@ -161,12 +184,13 @@ type RecallPagingHints struct {
 
 // ignoredReason is recall-run.ts IGNORED_REASON.
 var ignoredReason = map[RecallActionKind]string{
-	ActionDrill:   "a #N:path query runs alone",
-	ActionTouched: "mode:'touched' runs alone",
-	ActionExpand:  "expand runs alone; send the rest in a separate call",
-	ActionRange:   "range runs alone; send the rest in a separate call",
-	ActionSearch:  "",
-	ActionRecent:  "page applies to query or range results",
+	ActionDrill:        "a #N:path query runs alone",
+	ActionTouched:      "mode:'touched' runs alone",
+	ActionExpand:       "expand runs alone; send the rest in a separate call",
+	ActionRange:        "range runs alone; send the rest in a separate call",
+	ActionSearch:       "",
+	ActionRecent:       "page applies to query or range results",
+	ActionAfterCompact: "after_compact runs alone",
 }
 
 // IgnoredNote is recall-run.ts ignoredNote(): one line naming unused params.
@@ -183,14 +207,30 @@ func IgnoredNote(request RecallRequest) string {
 
 // RunRecall is recall-run.ts runRecall().
 func RunRecall(request RecallRequest, view *RecallView, hints RecallPagingHints) string {
-	return capOutput(IgnoredNote(request) + runAction(request, view, hints))
+	return capOutputWithLimit(IgnoredNote(request)+runAction(request, view, hints), view.maxOutputBytes())
 }
 
 // capOutput is recall-run.ts capOutput(): clip a recall result to
 // RecallOutputBytes UTF-8 bytes without splitting any multi-byte character (#68).
 func capOutput(text string) string {
+	return capOutputWithLimit(text, RecallOutputBytes)
+}
+
+// byteLimitLabel renders a byte ceiling in KB when it is a whole number of KiB.
+func byteLimitLabel(limit int) string {
+	if limit > 0 && limit%1024 == 0 {
+		return jsNumberString(float64(limit/1024)) + " KB"
+	}
+	return jsNumberString(float64(limit)) + " bytes"
+}
+
+// capOutputWithLimit clips text to limit UTF-8 bytes, rune-safely.
+func capOutputWithLimit(text string, limit int) string {
+	if limit <= 0 {
+		limit = RecallOutputBytes
+	}
 	totalBytes := len(text)
-	if totalBytes <= RecallOutputBytes {
+	if totalBytes <= limit {
 		return text
 	}
 	written := 0
@@ -199,16 +239,17 @@ func capOutput(text string) string {
 		if size == 0 {
 			break
 		}
-		if written+size > RecallOutputBytes {
+		if written+size > limit {
 			break
 		}
 		written += size
 	}
+	label := byteLimitLabel(limit)
 	return "Warning: output clipped at " + jsNumberString(float64(written)) + " of " +
-		jsNumberString(float64(totalBytes)) + " bytes (one recall result is capped at 50 KB). " +
-		"Ask for less at once: fewer expand indices, a narrower query, or a line range for file content " +
-		"('#N:path:offset:limit').\n\n" +
-		text[:written] + "\n...[clipped at 50 KB]"
+		jsNumberString(float64(totalBytes)) + " bytes (one recall result is capped at " + label + "). " +
+		"Use query keywords to locate fragments in long user/assistant messages; request fewer expand indices, " +
+		"or use '#N:path:offset:limit' only for tool calls with file arguments.\n\n" +
+		text[:written] + "\n...[clipped at " + label + "]"
 }
 
 func runAction(request RecallRequest, view *RecallView, hints RecallPagingHints) string {
@@ -264,6 +305,9 @@ func runAction(request RecallRequest, view *RecallView, hints RecallPagingHints)
 			prefix = "Scope: all\n\n"
 		}
 		return prefix + FormatRecallOutput(hitsOf(recent), action.Query, "", false, false)
+
+	case ActionAfterCompact:
+		return runAfterCompact(view)
 	}
 	return ""
 }
@@ -395,9 +439,10 @@ func runExpand(indices []int, view *RecallView) string {
 				continue
 			}
 			summary := summaryOf(SearchHit{RenderedEntry: res})
-			if jsLen(summary) > PairedResultChars {
-				summary = jsSlice(summary, 0, PairedResultChars) + "\n...[result of #" +
-					jsNumberString(float64(entry.Index)) + " clipped at " + jsNumberString(float64(PairedResultChars)) +
+			pairedChars := view.pairedResultChars()
+			if jsLen(summary) > pairedChars {
+				summary = jsSlice(summary, 0, pairedChars) + "\n...[result of #" +
+					jsNumberString(float64(entry.Index)) + " clipped at " + jsNumberString(float64(pairedChars)) +
 					" of " + jsNumberString(float64(jsLen(summary))) + " chars; expand:[" +
 					jsNumberString(float64(res.Index)) + "] for all of it]"
 			}
