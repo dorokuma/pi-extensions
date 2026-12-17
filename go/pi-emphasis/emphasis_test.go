@@ -300,10 +300,16 @@ func TestH1PillRestoresUnderline(t *testing.T) {
 // obeys: inline code spans, and a link the host's markedInlineLink scan
 // accepts (here the inner `[x]](url)` portion resolves as the link, so the
 // label text stays literal).
+//
+// The second case changed with the PR #10 pill skip: `[[x]](url)` inside a
+// longer label is no longer swallowed as one inline link (the nested `[[`
+// pair makes the host's markedInlineLink fail anyway), so the `[[x]]` draws
+// as a pill and the `(url)` tail stays literal — plain() renders the pill
+// as `|x|`.
 func TestHeadingProtectedSpansStayLiteral(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"## 修复 `[[Done]]` 的显示", "## 修复 `[[Done]]` 的显示"},
-		{"## 查看 [文档 [[x]](https://example.com) 说明", "## 查看 [文档 [[x]](https://example.com) 说明"},
+		{"## 查看 [文档 [[x]](https://example.com) 说明", "## 查看 [文档 |x|(https://example.com) 说明"},
 	}
 	for _, c := range cases {
 		if got := plain(c.in); got != c.want {
@@ -1947,4 +1953,131 @@ func TestStaleGenerationGuards(t *testing.T) {
 		t.Fatalf("stale gray transform overwrote the red cache: s.built = %+v", st3.built)
 	}
 	st3.mu.RUnlock()
+}
+
+// ── reference links, autolinks, bare URLs and emails ──────────────────────
+
+// TestRefLinkProtected keeps a reference link byte-identical: the host's
+// markedInlineReflink renders [label][ref] as a link too, so an escape
+// injected inside the label or the [ref] tail shatters it.
+func TestRefLinkProtected(t *testing.T) {
+	cases := []struct{ in, core string }{
+		{"See [**PR #443**][ref] now", "[**PR #443**][ref]"},
+		{"See [a → b][ref] now", "[a → b][ref]"},
+	}
+	for _, c := range cases {
+		if out := Decorate(c.in, testPalette()); !strings.Contains(out, c.core) {
+			t.Errorf("reference link modified\nin  %q\nout %q", c.in, out)
+		}
+	}
+}
+
+// TestAngleAutolinkProtected keeps <scheme:...> verbatim: an escape injected
+// inside it shatters the bracket pair the host's markedInlineAutolink needs.
+func TestAngleAutolinkProtected(t *testing.T) {
+	in := "See <https://example.com/a__b__c> now"
+	if out := Decorate(in, testPalette()); out != in {
+		t.Fatalf("angle autolink modified:\ngot  %q\nwant %q", out, in)
+	}
+}
+
+// TestBareURLProtected keeps every host-recognised bare URL prefix verbatim:
+// an escape inside it would mix into the href the host builds.
+func TestBareURLProtected(t *testing.T) {
+	for _, in := range []string{
+		"Visit https://example.com/a__b__c now",
+		"Visit www.example.com/a__b__c now",
+		"Visit ftp://example.com/a__b__c now",
+	} {
+		if out := Decorate(in, testPalette()); out != in {
+			t.Errorf("bare URL modified:\nin   %q\nout  %q", in, out)
+		}
+	}
+}
+
+// TestBoldCloseAfterBareURL keeps every SGR escape off a bare URL's right
+// edge: the host's GFM autolink swallows a glued escape into the href, so a
+// bold close that would hug the URL goes behind the closing marker instead.
+func TestBoldCloseAfterBareURL(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	const url = "https://example.com/a__b__c"
+
+	// **URL** done: the closing marker sits right after the URL, the escape
+	// comes after the marker.
+	out := Decorate("**"+url+"** done", p)
+	at := strings.Index(out, url)
+	if at < 0 {
+		t.Fatalf("url missing: %q", out)
+	}
+	if rest := out[at+len(url):]; !strings.HasPrefix(rest, "**") {
+		t.Errorf("closing marker not right after the URL: %q", out)
+	}
+
+	// **See URL today**: the URL is followed by the space the user wrote,
+	// never by an escape.
+	out = Decorate("**See "+url+" today**", p)
+	at = strings.Index(out, url)
+	if at < 0 {
+		t.Fatalf("url missing: %q", out)
+	}
+	if rest := out[at+len(url):]; !strings.HasPrefix(rest, " ") {
+		t.Errorf("URL not followed by whitespace: %q", out)
+	}
+}
+
+// TestEmailLeftEdgeCarriesNoEscape covers the five shapes whose bold, pill or
+// mark escape used to hug a bare email's left edge (the host renders that
+// escape into the mailto): every form keeps the address intact and free of an
+// escape on its left.
+func TestEmailLeftEdgeCarriesNoEscape(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	cases := []struct{ in, addr string }{
+		{"**person@example.com**", "person@example.com"},
+		{"[[Done]]person@example.com", "person@example.com"},
+		{"✓person@example.com", "person@example.com"},
+		{"→person@example.com", "person@example.com"},
+		{"user__x__y@example.com", "user__x__y@example.com"},
+	}
+	for _, c := range cases {
+		out := Decorate(c.in, p)
+		at := strings.Index(out, c.addr)
+		if at < 0 {
+			t.Errorf("%q: email text not intact: %q", c.in, out)
+			continue
+		}
+		for _, loc := range ansiRe.FindAllStringIndex(out, -1) {
+			if loc[1] == at {
+				t.Errorf("%q: escape hugs the email's left edge: %q", c.in, out)
+				break
+			}
+		}
+	}
+}
+
+// TestIntrawordUnderscoreNotBold: CommonMark forbids intraword "__" emphasis,
+// so an identifier keeps its underscores while a real __bold__ still colors.
+func TestIntrawordUnderscoreNotBold(t *testing.T) {
+	p := testPalette()
+	if out := Decorate("Check foo__bar__baz identifier", p); out != "Check foo__bar__baz identifier" {
+		t.Errorf("intraword __ was colored: %q", out)
+	}
+	if out := Decorate("Check __bold__ word", p); !strings.Contains(out, "<mdLink>bold</>") {
+		t.Errorf("__bold__ not colored: %q", out)
+	}
+}
+
+// TestPillBeatsLinkLabel keeps the pill precedence: [[Done]] draws as a pill
+// and the text after it stays literal, and the lead-label icon plus pill still
+// render.
+func TestPillBeatsLinkLabel(t *testing.T) {
+	p := testPalette()
+	if got := plainP("**Contact:** @synthetic [[Done]]", p); !strings.Contains(got, "Contact:") || !strings.Contains(got, "Done") || strings.Count(got, "|") != 2 {
+		t.Errorf("lead label icon or pill lost: %q", got)
+	}
+	if got := Decorate("[[Done]][**details**](https://example.com)", p); !strings.Contains(got, "[**details**](https://example.com)") {
+		t.Errorf("link after pill not protected: %q", got)
+	}
+	if got := plainP("[[Done]](note)", p); !strings.HasSuffix(got, "(note)") {
+		t.Errorf("literal (note) lost after pill: %q", got)
+	}
 }

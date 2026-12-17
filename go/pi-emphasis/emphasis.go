@@ -544,6 +544,10 @@ var (
 	// scan never saw (submatches: slashes, bold marker, pill label, mark,
 	// tree connector).
 	proseScanRe = regexp.MustCompile(`(\\*)(\*\*|__)|\[\[([^\[\]\n]{1,32})\]\]|([✓✔✗✘→])|([├└]──)`)
+	// pillPrefixRe is the pill alternative of inlineRe alone, anchored at
+	// the position protectedSpans probes: a line prefix starting "[[" with a
+	// 1-32 non-bracket label is the pill, never a link label.
+	pillPrefixRe = regexp.MustCompile(`^\[\[([^\[\]\n]{1,32})\]\]`)
 	// leadLabelRe matches a line's leading bold label, after an optional list
 	// marker or tree connector (upstream LEAD_LABEL). The label class excludes
 	// '[' too: a [[pill]] at the line start is the pill branch's, never a
@@ -745,11 +749,33 @@ func pill(label string, palette Palette) string {
 	return "\x1b[24m" + capL + style.Label + "\x1b[1m" + pad + text + pad + "\x1b[22;27m\x1b[39m\x1b[49m" + capR
 }
 
-// span is a protected [start, end) byte range of a line: its content is
-// emitted verbatim, with only the bold color restored after it when the line
-// is inside a bold span.
+// span is a protected [start, end) byte range of a line whose content is
+// emitted verbatim. kind drives the two escape-adjacency rules the host's
+// autolink tokenizer forces: an SGR escape glued to a bare email's left
+// corrupts the mailto, and one glued to a bare URL's right lands inside the
+// href. Markdown links, reference links, code spans and angle autolinks keep
+// the pre-existing immediate bold-restore open (an escape after their ')' or
+// '>' is ordinary text to the host).
+type spanKind uint8
+
+const (
+	// spanCode is a CommonMark code span.
+	spanCode spanKind = iota
+	// spanLink is an inline Markdown link or image.
+	spanLink
+	// spanRefLink is a reference link or image, [label][ref] / [label][].
+	spanRefLink
+	// spanAngle is an angle autolink, <scheme:...> or <local@domain>.
+	spanAngle
+	// spanBareURL is a GFM bare URL (http:// https:// ftp:// www.).
+	spanBareURL
+	// spanBareEmail is a GFM bare email address.
+	spanBareEmail
+)
+
 type span struct {
 	start, end int
+	kind       spanKind
 }
 
 // protectedSpans cuts a line into the fragments that must not receive
@@ -760,7 +786,19 @@ type span struct {
 //     (same exact-length scan as go/no-tables' splitByInlineCode);
 //  2. inline Markdown links/images !?[label](url) — a bare \x1b[ injected
 //     inside [label] leaves an unpaired [ and breaks the host's
-//     markedInlineLink parse.
+//     markedInlineLink parse;
+//  3. reference links/images !?[label][ref] / !?[label][] — the host's
+//     reflink branch (markedInlineReflink) renders them as links too, so
+//     the whole construct stays verbatim. A [[pill]] (1-32 non-bracket
+//     characters) is recognized first and skipped: `[[Done]](note)` and
+//     `[[Done]][**x**](u)` keep drawing the pill with literal text after
+//     it instead of being swallowed as a link label;
+//  4. angle autolinks <scheme:...> / <local@domain> (markedInlineAutolink)
+//     — an injected escape shatters the bracket pair;
+//  5. bare URLs of the host's four autolink prefixes (http:// https://
+//     ftp:// www., case-insensitive), starting at a non-alphanumeric
+//     boundary — an escape injected inside would mix into the host's
+//     href; their tail also must not carry one (link spans).
 func protectedSpans(line string) []span {
 	var spans []span
 	// One linkCache per line: the positional memos are pure functions
@@ -794,15 +832,47 @@ func protectedSpans(line string) []span {
 			}
 			if closerStart >= 0 {
 				end := closerStart + openerLen
-				spans = append(spans, span{start, end})
+				spans = append(spans, span{start, end, spanCode})
 				i = end
 				continue
 			}
 			continue
 		}
 		if line[i] == '[' || (line[i] == '!' && i+1 < n && line[i+1] == '[') {
+			// A [[pill]] wins over every link probe below: the pill branch of
+			// decorateProse draws it, and the text that follows stays
+			// ordinary prose — `[[Done]](note)` and `[[Done]][**x**](u)` must
+			// not be swallowed as a link label (upstream PR #10's segmentLine).
+			if l := pillPrefixRe.FindStringIndex(line[i:]); l != nil && l[0] == 0 {
+				i += l[1]
+				continue
+			}
 			if l := matchInlineLink(line, i, rc); l > 0 {
-				spans = append(spans, span{i, i + l})
+				spans = append(spans, span{i, i + l, spanLink})
+				i += l
+				continue
+			}
+			if l := matchRefLinkTail(line, i, rc); l > 0 {
+				spans = append(spans, span{i, i + l, spanRefLink})
+				i += l
+				continue
+			}
+		}
+		if line[i] == '<' {
+			if l := matchAngleAutolink(line, i); l > 0 {
+				spans = append(spans, span{i, i + l, spanAngle})
+				i += l
+				continue
+			}
+		}
+		if isBareURLBoundary(line, i) && (bareURLFirstByte[line[i]] || bareEmailFirstByte[line[i]]) {
+			if l := matchBareURL(line, i); l > 0 {
+				spans = append(spans, span{i, i + l, spanBareURL})
+				i += l
+				continue
+			}
+			if l := matchBareEmail(line, i); l > 0 {
+				spans = append(spans, span{i, i + l, spanBareEmail})
 				i += l
 				continue
 			}
@@ -840,6 +910,317 @@ func skipJSSpace(s string, i int) int {
 // widthx.JSTrim; host link() re-trims raw after the paren truncation).
 func trimJSSpaceRight(s string) string {
 	return strings.TrimRightFunc(s, isJSWhitespace)
+}
+
+// matchRefLinkTail returns the byte length of the reference link or image
+// s opens with — `[label][ref]` or `[label][]` — or 0. It reuses the inline
+// link's label scan (labelScan) and then matches the host's
+// markedInlineReflink tail `\[((?!\s*\])(?:\\[\s\S]|[^\[\]\\])+)\]`
+// (tui/markdown_marked.go :165) at the label close: the reference label is
+// one or more runes that are not '[' and not unescaped ']', not starting
+// with whitespace. The whole construct stays verbatim — an escape injected
+// inside would leave unpaired brackets the host's reflink parse cannot
+// recover.
+func matchRefLinkTail(s string, base int, rc *linkCache) int {
+	i := base
+	if i < len(s) && s[i] == '!' {
+		i++
+	}
+	if i >= len(s) || s[i] != '[' {
+		return 0
+	}
+	i++
+	// labelScan's ']' branch only returns matchLinkTail's whole-match end,
+	// which is 0 for a bare close (no inline '(url)' tail). A reference link
+	// has no inline tail, so scan the label's closing ']' directly: nested
+	// [pair]s are skipped, escapes swallow one rune, an unclosed label fails.
+	labelClose := -1
+	for i < len(s) {
+		switch s[i] {
+		case '[':
+			j := i + 1
+			closed := false
+			for j < len(s) {
+				switch s[j] {
+				case '\\':
+					_, size := utf8.DecodeRuneInString(s[j+1:])
+					j += 1 + size
+					continue
+				case '[':
+					j = -1 // unclosed nested pair: fail the whole label
+					break
+				case ']':
+					closed = true
+					j++
+				}
+				if j < 0 {
+					break
+				}
+				if closed {
+					break
+				}
+				_, size := utf8.DecodeRuneInString(s[j:])
+				j += size
+			}
+			if j < 0 || !closed {
+				return 0
+			}
+			i = j
+		case '\\':
+			if i+1 >= len(s) {
+				return 0
+			}
+			_, size := utf8.DecodeRuneInString(s[i+1:])
+			i += 1 + size
+		case ']':
+			labelClose = i
+		default:
+			_, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+		}
+		if labelClose >= 0 {
+			break
+		}
+	}
+	if labelClose < 0 {
+		return 0
+	}
+	// The reflink tail must open with '[' right at the label close.
+	if labelClose+1 >= len(s) || s[labelClose+1] != '[' {
+		return 0
+	}
+	j := labelClose + 2
+	if j < len(s) && isJSWhitespaceRune(s, j) {
+		return 0 // (?![\s]\])
+	}
+	for j < len(s) && s[j] != ']' {
+		if s[j] == '[' {
+			return 0
+		}
+		if s[j] == '\\' {
+			_, size := utf8.DecodeRuneInString(s[j+1:])
+			j += 1 + size
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(s[j:])
+		j += size
+	}
+	if j >= len(s) || s[j] != ']' {
+		return 0
+	}
+	return j + 1 - base
+}
+
+// isJSWhitespaceRune reports whether s[j:] opens with a JS-whitespace rune.
+func isJSWhitespaceRune(s string, j int) bool {
+	r, _ := utf8.DecodeRuneInString(s[j:])
+	return isJSWhitespace(r)
+}
+
+// matchAngleAutolink returns the byte length of the angle autolink s opens
+// with, or 0 — the host's markedInlineAutolink (tui/markdown_marked.go
+// :174) evaluated without regexp2:
+//
+//	^<([a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s\x00-\x1f<>]*|[local](@)[domain]+(?![-_]))>
+//
+// The scheme branch first, then the email branch.
+func matchAngleAutolink(s string, i int) int {
+	if i >= len(s) || s[i] != '<' {
+		return 0
+	}
+	if l := angleSchemeLen(s, i+1); l > 0 {
+		return 1 + l
+	}
+	if l := angleEmailLen(s, i+1); l > 0 {
+		return 1 + l
+	}
+	return 0
+}
+
+// angleSchemeLen measures `[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s\x00-\x1f<>]*>`
+// from offset j, returning the length INCLUDING the closing '>' or 0.
+func angleSchemeLen(s string, j int) int {
+	start := j
+	if j >= len(s) || !isASCIILetter(s[j]) {
+		return 0
+	}
+	j++
+	runes := 0
+	for j < len(s) && (isASCIILetter(s[j]) || s[j] >= '0' && s[j] <= '9' || s[j] == '+' || s[j] == '.' || s[j] == '-') {
+		j++
+		runes++
+	}
+	if runes < 1 || runes > 31 || j >= len(s) || s[j] != ':' {
+		return 0
+	}
+	j++
+	for j < len(s) && s[j] != '>' {
+		c := s[j]
+		if c == '<' || c == '\n' || c < 0x20 || isJSWhitespaceByte(c) {
+			return 0
+		}
+		_, size := utf8.DecodeRuneInString(s[j:])
+		j += size
+	}
+	if j >= len(s) || s[j] != '>' {
+		return 0
+	}
+	return j + 1 - start
+}
+
+// isJSWhitespaceByte reports whether the ASCII byte c is JS whitespace.
+func isJSWhitespaceByte(c byte) bool {
+	switch c {
+	case '\t', '\n', '\v', '\f', '\r', ' ':
+		return true
+	}
+	return false
+}
+
+// angleEmailLen measures the markedInlineAutolink email alternative
+// `[a-zA-Z0-9.!#$%&'*+/=?_^{|}~-]+(@)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?![-_])>`
+// from offset j, returning the length INCLUDING the closing '>' or 0.
+func angleEmailLen(s string, j int) int {
+	start := j
+	for j < len(s) && isAngleEmailLocalChar(s[j]) {
+		j++
+	}
+	if j == start || j >= len(s) || s[j] != '@' {
+		return 0
+	}
+	j++
+	labels := 0
+	for {
+		// [a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?
+		if j >= len(s) || !(isASCIILetter(s[j]) || s[j] >= '0' && s[j] <= '9') {
+			return 0
+		}
+		j++
+		run := 0
+		for j < len(s) && s[j] != '.' && run < 62 && (isASCIILetter(s[j]) || s[j] >= '0' && s[j] <= '9' || s[j] == '-') {
+			if s[j] == '-' && (j+1 == len(s) || s[j+1] == '-' || s[j+1] == '.') {
+				// A label may not end on '-' when the next char is another
+				// '-' or the '.' separator: the greedy {0,61} backtracks one
+				// short so the trailing '-' stays out (?![-_]).
+				break
+			}
+			j++
+			run++
+		}
+		if j < len(s) && s[j] == '.' {
+			j++
+			labels++
+			continue
+		}
+		break
+	}
+	if labels == 0 {
+		return 0
+	}
+	if j < len(s) && (s[j] == '-' || s[j] == '_') {
+		return 0 // (?![-_])
+	}
+	if j >= len(s) || s[j] != '>' {
+		return 0
+	}
+	return j + 1 - start
+}
+
+// isAngleEmailLocalChar is the markedInlineAutolink local-part class
+// [a-zA-Z0-9.!#$%&'*+/=?_^{|}~-].
+func isAngleEmailLocalChar(c byte) bool {
+	if isASCIILetter(c) || c >= '0' && c <= '9' {
+		return true
+	}
+	return strings.IndexByte(".!#$%&'*+/=?_^{|}~-", c) >= 0
+}
+
+// bareURLFirstByte / bareEmailFirstByte list the bytes a bare URL / bare
+// email can open with, so protectedSpans probes only those positions.
+var (
+	bareURLFirstByte   = firstByteClass(`hHfFwW`)
+	bareEmailFirstByte = func() [256]bool {
+		var t [256]bool
+		for c := 0; c < 256; c++ {
+			b := byte(c)
+			t[c] = isASCIILetter(b) || b >= '0' && b <= '9' || strings.IndexByte("._+-", b) >= 0
+		}
+		return t
+	}()
+)
+
+func firstByteClass(chars string) [256]bool {
+	var t [256]bool
+	for i := 0; i < len(chars); i++ {
+		t[chars[i]] = true
+	}
+	return t
+}
+
+// isBareURLBoundary reports whether a bare URL/email may start at s[i]:
+// upstream PR #10 refuses a start right after an alphanumeric (a GFM
+// autolink never fires inside a word); the host's own rule fires at any
+// text boundary, and the extension only ever sees raw Markdown (no
+// escapes yet), so the plain ASCII check is exact.
+func isBareURLBoundary(s string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	c := s[i-1]
+	return !(isASCIILetter(c) || c >= '0' && c <= '9')
+}
+
+// bareURLBodyRe is the host's markedInlineURL first alternative
+// (tui/markdown_marked.go :175) verbatim — the GFM extended autolink:
+//
+//	(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*
+var bareURLBodyRe = regexp.MustCompile(`^(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP]):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*`)
+
+// bareEmailRe is markedInlineURL's second alternative minus its (?![-_])
+// lookahead — the lookahead is applied by hand in matchBareEmail (RE2 has
+// no negative lookahead):
+//
+//	[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+
+var bareEmailRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+`)
+
+// matchBareURL returns the byte length of the bare URL s opens with, or 0:
+// markedInlineURL's URL alternative, then the host's markedInlineBackpedal
+// right-trim (rules.ts:176) that keeps sentence punctuation and emphasis
+// delimiters out of the href. The trailing-backpedal shape of PR #10 (a
+// space glued at end of line) is not reproduced: the host trims, never
+// extends. A bare email is matched by matchBareEmail instead.
+func matchBareURL(s string, i int) int {
+	m := bareURLBodyRe.FindStringIndex(s[i:])
+	if m == nil {
+		return 0
+	}
+	return len(bareBackpedalTrim(s[i : i+m[1]]))
+}
+
+// matchBareEmail returns the byte length of the bare email s opens with, or
+// 0 — markedInlineURL's second alternative verbatim, including its (?![-_])
+// lookahead: a domain ending on '-' or '_' is not an email.
+func matchBareEmail(s string, i int) int {
+	m := bareEmailRe.FindStringIndex(s[i:])
+	if m == nil {
+		return 0
+	}
+	return m[1]
+}
+
+// bareBackpedalTrim applies the host's markedInlineBackpedal right-trim to
+// raw: the regexp `(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|
+// [?!.,:;*_'"~)]+(?!$))+` matches left-anchored segments covering everything
+// except a final run of `[?!.,:;*_'"~)]` characters that ends at the string
+// end ((?!$) refuses it). So the trimmed URL is raw minus its maximal
+// trailing run of closer characters, never trimming the whole token.
+func bareBackpedalTrim(raw string) string {
+	const closers = "?!.,:;*_'\")"
+	end := len(raw)
+	for end > 1 && strings.IndexByte(closers, raw[end-1]) >= 0 {
+		end--
+	}
+	return raw[:end]
 }
 
 // matchInlineLink returns the byte length of the inline Markdown link or
@@ -1998,44 +2379,168 @@ func findClosingParen(s string) int {
 // decorateLine). The lead bold label is rewritten first; the line is then
 // cut at protected fragments and each prose chunk is colored, with inBold
 // carried across protected cuts.
+//
+// Two escape-adjacency rules follow the host's GFM autolink tokenizer: an
+// SGR escape glued to a bare email's left corrupts the mailto, and one glued
+// to a bare URL's right lands inside the href. The decorator keeps both clean
+// by carrying a chunk's trailing escapes past a bare email span, and by
+// moving a chunk-leading bold close behind the closing marker that follows a
+// bare URL span.
 func decorateLine(line string, palette Palette, open, close string) string {
 	if m := leadLabelRe.FindStringSubmatchIndex(line); m != nil {
 		line = line[:m[4]] + withLabelIcon(line[m[4]:m[5]]) + line[m[6]:]
 	}
+	d := &lineDecorator{palette: palette, open: open, close: close, raw: line}
 	spans := protectedSpans(line)
-	var sb strings.Builder
-	sb.Grow(len(line) + 32)
-	inBold := ""
 	proseStart := 0
 	for _, s := range spans {
-		sb.WriteString(decorateProse(line[proseStart:s.start], palette, open, close, &inBold))
-		protected := line[s.start:s.end]
-		if inBold != "" {
-			// A code span ends in a foreground reset; restore the bold color
-			// after it (upstream keeps inBold across the split point).
-			sb.WriteString(protected + open)
-		} else {
-			sb.WriteString(protected)
-		}
+		d.chunkStart = proseStart
+		d.prose(line[proseStart:s.start], s.kind == spanBareEmail)
+		d.protected(line[s.start:s.end], s.kind)
 		proseStart = s.end
 	}
-	sb.WriteString(decorateProse(line[proseStart:], palette, open, close, &inBold))
-	// An unclosed span (streaming or literal asterisks) ends its color at the
-	// line end.
-	if inBold != "" {
-		sb.WriteString(close)
+	d.chunkStart = proseStart
+	d.prose(line[proseStart:], false)
+	return d.finish()
+}
+
+// lineDecorator carries the per-line decoration state: the open bold marker
+// across protected cuts, the carry escapes held back from a bare email's
+// left edge, the afterAutolink flag the next chunk's close reordering needs,
+// and the raw-line cursor that resolves a "__" marker's neighbour character
+// across protected-span boundaries.
+type lineDecorator struct {
+	palette       Palette
+	open, close   string
+	inBold        string
+	sb            strings.Builder
+	raw           string
+	chunkStart    int
+	scanCursor    int
+	carry         string
+	afterAutolink bool
+}
+
+// buf is the output builder.
+func (d *lineDecorator) buf() *strings.Builder { return &d.sb }
+
+// prose colors one unprotected chunk through decorateProse and writes it out.
+// moveEscapes marks a chunk that ends at a bare email span: its trailing
+// colour escapes are held back and written after the address instead.
+func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
+	d.scanCursor = d.chunkStart
+	out := decorateProse(chunk, d.palette, d.open, d.close, &d.inBold, d)
+	if d.afterAutolink {
+		out = d.moveCloseBehindMarker(out)
 	}
-	return sb.String()
+	d.afterAutolink = false
+	if moveEscapes {
+		body, escapes := splitTrailingEscapes(out, d.open, d.close)
+		d.buf().WriteString(body)
+		d.carry = escapes
+		return
+	}
+	d.buf().WriteString(out)
+}
+
+// moveCloseBehindMarker reorders a chunk-leading bold close so the escape
+// does not hug the bare URL the chunk follows: `close + **` becomes
+// `** + close`.
+func (d *lineDecorator) moveCloseBehindMarker(out string) string {
+	if d.close == "" {
+		return out
+	}
+	i := 0
+	for i < len(out) && out[i] == '\\' {
+		i++
+	}
+	rest := out[i:]
+	if !strings.HasPrefix(rest, d.close) {
+		return out
+	}
+	rest = rest[len(d.close):]
+	for _, marker := range []string{"**", "__"} {
+		if strings.HasPrefix(rest, marker) {
+			return out[:i] + marker + d.close + rest[len(marker):]
+		}
+	}
+	return out
+}
+
+// protected writes one verbatim span. A markdown link, reference link, code
+// span or angle autolink inside a bold span keeps the pre-existing immediate
+// bold-restore open; a bare URL or email does not: its text carries no escape
+// to restore, and the open would land in the host's href or mailto.
+func (d *lineDecorator) protected(text string, kind spanKind) {
+	d.buf().WriteString(text)
+	d.writeCarry()
+	if d.inBold != "" && kind != spanBareURL && kind != spanBareEmail {
+		d.buf().WriteString(d.open)
+	}
+	d.afterAutolink = kind == spanBareURL || kind == spanBareEmail
+}
+
+// writeCarry flushes the escapes held back from a bare email's left edge.
+func (d *lineDecorator) writeCarry() {
+	if d.carry != "" {
+		d.buf().WriteString(d.carry)
+		d.carry = ""
+	}
+}
+
+// finish emits the trailing close of an unclosed span.
+func (d *lineDecorator) finish() string {
+	d.writeCarry()
+	if d.inBold != "" {
+		if d.afterAutolink {
+			// A line ending on a bare URL takes no hugging close escape: the
+			// host's autolink would swallow it into the href, and inventing a
+			// space to separate them would add text the user never wrote.
+			d.inBold = ""
+		} else {
+			d.buf().WriteString(d.close)
+		}
+	}
+	return d.sb.String()
+}
+
+// splitTrailingEscapes cuts the maximal suffix of out made of colour escapes:
+// real SGR sequences, plus the palette's own open/close strings (the fake test
+// themes spell them as plain tags).
+func splitTrailingEscapes(out, open, close string) (body, escapes string) {
+	i := len(out)
+	for i > 0 {
+		head := out[:i]
+		trimmed := false
+		for _, tok := range []string{open, close} {
+			if tok != "" && strings.HasSuffix(head, tok) {
+				i -= len(tok)
+				trimmed = true
+				break
+			}
+		}
+		if trimmed {
+			continue
+		}
+		if loc := ansiRe.FindAllStringIndex(head, -1); len(loc) > 0 && loc[len(loc)-1][1] == i {
+			i = loc[len(loc)-1][0]
+			continue
+		}
+		break
+	}
+	return out[:i], out[i:]
 }
 
 // decorateProse colors one unprotected chunk: action lead-ins are rewritten
 // first (upstream inserts the icon in place), then a single left-to-right
-// scan over bold markers, [[pills]], the ✓✔/✗✘/→ marks and [├└]── connectors
-// colors each token where it stands. inBold is the open bold marker ("**" or
-// "__") or "" outside a span; the scan updates it in place so a mark, pill
-// or connector inside a bold span restores the bold color (and, where its
-// close also ends the bold weight, the weight) after its own reset.
-func decorateProse(prose string, palette Palette, open, close string, inBold *string) string {
+// scan over bold markers, [[pills]], the ✓✔/✗✘/→ marks, [├└]── connectors
+// colors each token where it stands. inBold is the open bold marker ("**"
+// or "__") or "" outside a span; the scan updates it in place so a mark,
+// pill or connector inside a bold span restores the bold color (and, where
+// its close also ends the bold weight, the weight) after its own reset. dec
+// carries the line's raw window, which the CommonMark intraword "__" rule
+// needs to read a marker's neighbour character across span boundaries.
+func decorateProse(prose string, palette Palette, open, close string, inBold *string, dec *lineDecorator) string {
 	if prose == "" {
 		return ""
 	}
@@ -2057,6 +2562,7 @@ func decorateProse(prose string, palette Palette, open, close string, inBold *st
 	return proseScanRe.ReplaceAllStringFunc(prose, func(match string) string {
 		sub := proseScanRe.FindStringSubmatch(match)
 		slashes, marker, label, mark, tree := sub[1], sub[2], sub[3], sub[4], sub[5]
+		pos := dec.advanceScan(match)
 		switch {
 		case mark != "":
 			// Marks colored inside a bold span restore the bold foreground
@@ -2102,6 +2608,17 @@ func decorateProse(prose string, palette Palette, open, close string, inBold *st
 		if len(slashes)%2 == 1 {
 			return match // escaped marker
 		}
+		if marker == "__" {
+			// CommonMark forbids intraword "__" emphasis: an opener whose
+			// previous character is alphanumeric is not an opening, and a
+			// closer whose next character is alphanumeric is not closing
+			// (the host's emStrong, markdown_marked.go :983). The adjacent
+			// character may sit across a protected-span boundary, so the
+			// decorator's raw-line window decides it.
+			if !intrawordUnderscoreAllowed(dec, pos, slashes, marker, match) {
+				return match
+			}
+		}
 		if *inBold == "" {
 			*inBold = marker
 			return slashes + marker + open
@@ -2112,6 +2629,54 @@ func decorateProse(prose string, palette Palette, open, close string, inBold *st
 		}
 		return match
 	})
+}
+
+// intrawordUnderscoreAllowed applies the CommonMark intraword "__" rule to
+// one "__" match of the prose scan: the previous character (for an opener)
+// or the next character (for a closer) must not be alphanumeric. pos is the
+// match's offset in dec.raw, resolved by advanceScan, so the adjacent
+// character is read across protected-span boundaries too; a boundary the raw
+// view cannot resolve falls back to permissive (color), the pre-existing
+// behaviour.
+func intrawordUnderscoreAllowed(dec *lineDecorator, pos int, slashes, marker, match string) bool {
+	if marker != "__" || dec == nil || dec.raw == "" || pos < 0 {
+		return true
+	}
+	if len(slashes)%2 == 1 {
+		return true // escaped marker: never a delimiter
+	}
+	var prevChar, nextChar byte
+	if pos > 0 {
+		prevChar = dec.raw[pos-1]
+	}
+	if pos+len(match) < len(dec.raw) {
+		nextChar = dec.raw[pos+len(match)]
+	}
+	alnum := func(c byte) bool { return isASCIILetter(c) || c >= '0' && c <= '9' }
+	if dec.inBold == "" && alnum(prevChar) {
+		return false // foo__bar: not an opener
+	}
+	if dec.inBold == marker && alnum(nextChar) {
+		return false // bar__baz: not a closer
+	}
+	return true
+}
+
+// advanceScan locates one prose-scan match in the raw line from the scan
+// cursor and moves the cursor past it, returning the match's raw offset (or
+// -1 when the window cannot resolve it). proseScanRe reports no offsets, and
+// a repeated token — __bold__ carries two "__" — must resolve to its own
+// position rather than the first one in the chunk.
+func (d *lineDecorator) advanceScan(match string) int {
+	if d == nil || d.raw == "" || d.scanCursor > len(d.raw) {
+		return -1
+	}
+	p := strings.Index(d.raw[d.scanCursor:], match)
+	if p < 0 {
+		return -1
+	}
+	d.scanCursor += p + len(match)
+	return d.scanCursor - len(match)
 }
 
 // markColorize picks the palette colorizer one single-rune mark takes.
