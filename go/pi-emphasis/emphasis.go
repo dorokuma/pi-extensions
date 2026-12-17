@@ -2430,12 +2430,13 @@ func (d *lineDecorator) buf() *strings.Builder { return &d.sb }
 
 // prose colors one unprotected chunk through decorateProse and writes it out.
 // moveEscapes marks a chunk that ends at a bare email span: its trailing
-// colour escapes are held back and written after the address instead.
+// colour escapes are held back and written after the address and any trailing
+// '-'/'_' run, leaving the host's email lookahead on the original bytes.
 func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
+	d.chunkEnd = d.chunkStart + len(chunk)
 	if chunk == "" {
 		return // Preserve afterAutolink for a URL at the end of the line.
 	}
-	d.chunkEnd = d.chunkStart + len(chunk)
 	out := decorateProse(chunk, d.palette, d.open, d.close, &d.inBold, d)
 	if d.afterAutolink {
 		if d.afterBareURL {
@@ -2446,6 +2447,27 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 	}
 	d.afterAutolink = false
 	d.afterBareURL = false
+	if d.carry != "" {
+		// Keep scanning the whole chunk so '__' still updates inBold. Move
+		// its colour escapes along with the carry past the raw suffix run.
+		i := 0
+		for n := len(chunk) - len(strings.TrimLeft(chunk, "-_")); n > 0; {
+			switch {
+			case d.open != "" && strings.HasPrefix(out[i:], d.open):
+				d.carry += d.open
+				i += len(d.open)
+			case d.close != "" && strings.HasPrefix(out[i:], d.close):
+				d.carry += d.close
+				i += len(d.close)
+			default:
+				d.buf().WriteByte(out[i])
+				i++
+				n--
+			}
+		}
+		d.writeCarry()
+		out = out[i:]
+	}
 	if moveEscapes {
 		body, escapes := splitTrailingEscapes(out, d.open, d.close)
 		d.buf().WriteString(body)
@@ -2503,7 +2525,12 @@ func (d *lineDecorator) moveCloseBehindMarker(out string) string {
 // to restore, and the open would land in the host's href or mailto.
 func (d *lineDecorator) protected(text string, kind spanKind) {
 	d.buf().WriteString(text)
-	d.writeCarry()
+	end := d.chunkEnd + len(text)
+	// An escape between a domain and '-'/'_' would flip (?![-_]) into a
+	// match. The next prose chunk flushes the carry after that suffix run.
+	if kind != spanBareEmail || end == len(d.raw) || d.raw[end] != '-' && d.raw[end] != '_' {
+		d.writeCarry()
+	}
 	if d.inBold != "" && kind != spanBareURL && kind != spanBareEmail {
 		d.buf().WriteString(d.open)
 	}
@@ -2511,7 +2538,8 @@ func (d *lineDecorator) protected(text string, kind spanKind) {
 	d.afterBareURL = kind == spanBareURL
 }
 
-// writeCarry flushes the escapes held back from a bare email's left edge.
+// writeCarry flushes the escapes held back from a bare email's left edge,
+// after any immediately following '-'/'_' run has been written verbatim.
 func (d *lineDecorator) writeCarry() {
 	if d.carry != "" {
 		d.buf().WriteString(d.carry)

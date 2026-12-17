@@ -2096,6 +2096,52 @@ func TestBareEmailProtectsGreedyRun(t *testing.T) {
 	}
 }
 
+// TestEmailSuffixBoundaryCarriesNoEscape keeps the host's (?![-_]) lookahead
+// on the original suffix, including runs that contain a closing __ marker.
+func TestEmailSuffixBoundaryCarriesNoEscape(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	open, close := splitColorize(p.Bold)
+	const addr = "person@example.com"
+	cases := []struct{ in, suffix, tail string }{
+		{in: "**person@example.com_**", suffix: "_"},
+		{in: "**person@example.com-**", suffix: "-"},
+		{in: "[[Done]]person@example.com_", suffix: "_"},
+		{in: "✓person@example.com_", suffix: "_"},
+		{in: "**person@example.com_-__**", suffix: "_-__"},
+		{in: "__see ✓person@example.com___ done", suffix: "___", tail: close + " done"},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			out := Decorate(c.in, p)
+			if !strings.Contains(out, addr+c.suffix) || strings.Contains(out, addr+"\x1b") {
+				t.Fatalf("escape splits email suffix %q: %q", c.suffix, out)
+			}
+			if !strings.Contains(out, "\x1b[") {
+				t.Fatalf("decoration was disabled: %q", out)
+			}
+			if c.tail != "" && !strings.HasSuffix(out, c.tail) {
+				t.Fatalf("suffix lost its bold close: %q, want tail %q", out, c.tail)
+			}
+		})
+	}
+	clean := []struct{ in, want string }{
+		{in: "**person@example.com**", want: "**" + addr + open + "**" + close},
+		{in: "**person@example.com** done", want: "**" + addr + open + "**" + close + " done"},
+		{in: "__person@example.com__", want: "__person@example.com__"},
+	}
+	for _, prefix := range []string{"[[Done]]", "✓"} {
+		body, escapes := splitTrailingEscapes(Decorate(prefix, p), open, close)
+		clean = append(clean, struct{ in, want string }{in: prefix + addr, want: body + addr + escapes})
+	}
+	for _, c := range clean {
+		t.Run(c.in, func(t *testing.T) {
+			if out := Decorate(c.in, p); out != c.want {
+				t.Fatalf("clean email changed: got %q, want %q", out, c.want)
+			}
+		})
+	}
+}
+
 func TestBareURLBackpedalClosers(t *testing.T) {
 	const url = "https://en.wikipedia.org/wiki/Foo_(bar)"
 	p := CreatePalette(themePair(t, "\x1b[90m"))
