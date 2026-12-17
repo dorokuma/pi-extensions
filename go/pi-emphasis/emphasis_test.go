@@ -255,6 +255,46 @@ func TestHeadingPillRestoresStyle(t *testing.T) {
 	}
 }
 
+// TestH1PillRestoresUnderline is the bug regression for the H1 underline:
+// the host underlines the whole H1 title (headingInline, depth 1), so a
+// pill's leading \x1b[24m cancels it inside the chip and a mid-line H1 pill
+// reopens \x1b[4m after itself; H2-H6 and a line-end H1 pill stay bare.
+func TestH1PillRestoresUnderline(t *testing.T) {
+	t.Setenv("PI_EMPHASIS_ROUND_CAPS", "")
+	p := testPalette()
+
+	// Mid-line H1 pill: \x1b[24m before the chip and \x1b[4m in the reopen.
+	out := Decorate("# [[Done]] x", p)
+	at := strings.Index(out, "x")
+	if at < 0 {
+		t.Fatalf("title text missing: %q", out)
+	}
+	capAt := strings.Index(out, "\ue0b6")
+	if i := strings.Index(out, "\x1b[24m"); capAt < 0 || i < 0 || i >= capAt {
+		t.Fatalf("pill did not cancel underline before the left cap: %q", out)
+	}
+	if i := strings.Index(out, "\x1b[4m"); i < 0 || i > at {
+		t.Errorf("H1 pill did not reopen the underline: %q", out)
+	}
+
+	// H2-H6: no underline anywhere.
+	for _, in := range []string{"## [[Done]] x", "### [[Done]] x"} {
+		if out := Decorate(in, p); strings.Contains(out, "\x1b[4m") {
+			t.Errorf("%q took an underline escape: %q", in, out)
+		}
+	}
+
+	// H1 pill ending the title: no reopen, so no \x1b[4m; the pill still
+	// carries the leading \x1b[24m.
+	outEnd := Decorate("# [[Done]]", p)
+	if strings.Contains(outEnd, "\x1b[4m") {
+		t.Errorf("line-end H1 pill took a reopen: %q", outEnd)
+	}
+	if i := strings.Index(outEnd, "\x1b[24m"); i < 0 {
+		t.Errorf("line-end H1 pill lost the leading \\x1b[24m: %q", outEnd)
+	}
+}
+
 // TestHeadingProtectedSpansStayLiteral keeps `[[...]]` inside a heading's
 // protected fragments verbatim — the same protectedSpans contract prose
 // obeys: inline code spans, and a link the host's markedInlineLink scan

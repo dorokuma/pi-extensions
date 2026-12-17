@@ -528,8 +528,11 @@ var (
 	// headingRe matches a Markdown heading line (h1-h6, Pi already colors them).
 	headingRe = regexp.MustCompile(`^ {0,3}#{1,6}\s`)
 	// headingSplit splits a heading into hashes and title (upstream's inline
-	// /^( {0,3}#{1,6}\s+)(.+)$/ replace).
-	headingSplit = regexp.MustCompile(`^( {0,3}#{1,6}\s+)(.+)$`)
+	// /^( {0,3}#{1,6}\s+)(.+)$/ replace). Group 1 is the full marker plus
+	// whitespace; group 2 the hashes alone — the host draws the H1 title
+	// underlined (headingInline, tui/markdown.go), so a pill needs the depth
+	// to cancel and restore it.
+	headingSplit = regexp.MustCompile(`^( {0,3})(#{1,6})(\s+)(.+)$`)
 	// inlineRe matches escaped bold markers, bold markers, or a [[pill]] of
 	// 1-32 characters (upstream INLINE). Prose no longer consumes it;
 	// proseScanRe does.
@@ -542,8 +545,10 @@ var (
 	// tree connector).
 	proseScanRe = regexp.MustCompile(`(\\*)(\*\*|__)|\[\[([^\[\]\n]{1,32})\]\]|([✓✔✗✘→])|([├└]──)`)
 	// leadLabelRe matches a line's leading bold label, after an optional list
-	// marker or tree connector (upstream LEAD_LABEL).
-	leadLabelRe = regexp.MustCompile(`^(\s*(?:[-*+]|\d+\.)?\s*(?:[├└]──\s*)?\*\*)([^*` + "`" + `\n]{1,32})(\*\*)`)
+	// marker or tree connector (upstream LEAD_LABEL). The label class excludes
+	// '[' too: a [[pill]] at the line start is the pill branch's, never a
+	// label whose injected icon would break the pill syntax.
+	leadLabelRe = regexp.MustCompile(`^(\s*(?:[-*+]|\d+\.)?\s*(?:[├└]──\s*)?\*\*)([^*` + "`[" + `\n]{1,32})(\*\*)`)
 	// fenceOpenRe matches a CommonMark fenced-code-block opening: up to 3
 	// leading spaces, a run of >= 3 backticks or tildes, and the rest of the
 	// line as the info string. The fence run is group 1 (upstream FENCE's
@@ -614,22 +619,24 @@ func splitColorize(bold Colorize) (open, close string) {
 }
 
 // decorateHeading colors one heading line: the host already paints the
-// heading bold in mdHeading, so only the word icon and the [[pill]]s are
-// added here. The title's icon comes first (upstream withLabelIcon on the
-// split title), then the title is cut at the same protected fragments prose
-// obeys — a `code span` or [label](url) keeps [[...]] literal — and every
-// remaining [[label]] of 1–32 non-bracket characters renders as pill(). A
-// pill's own SGR close drops the heading weight and foreground the host
-// opened, so when more title text follows it the pair is reopened with
-// "\x1b[1m" + palette.Heading (empty Heading restores the weight alone); a
+// heading bold in mdHeading (H1 additionally underlined), so only the word
+// icon and the [[pill]]s are added here. The title's icon comes first (upstream
+// withLabelIcon on the split title), then the title is cut at the same
+// protected fragments prose obeys — a `code span` or [label](url) keeps
+// [[...]] literal — and every remaining [[label]] of 1–32 non-bracket
+// characters renders as pill(). A pill's own SGR close drops the heading
+// weight and foreground the host opened (and the H1 underline), so when more
+// title text follows it the pair is reopened with "\x1b[1m" + palette.Heading
+// (empty Heading restores the weight alone), plus "\x1b[4m" at depth 1; a
 // pill ending the line takes no reopen. Prose tokens the host's
 // headingInline handles — **bold**, →, ✓, ├── — stay untouched here.
 func decorateHeading(line string, palette Palette) string {
 	return headingSplit.ReplaceAllStringFunc(line, func(m string) string {
 		sub := headingSplit.FindStringSubmatch(m)
-		title := withLabelIcon(sub[2])
+		depth := len(sub[2])
+		title := withLabelIcon(sub[4])
 		if palette.Pills == nil {
-			return sub[1] + title
+			return sub[1] + sub[2] + sub[3] + title
 		}
 		spans := protectedSpans(title)
 		var sb strings.Builder
@@ -638,12 +645,12 @@ func decorateHeading(line string, palette Palette) string {
 		for _, s := range spans {
 			// A pill ending this fragment still sits inside the title (the
 			// protected span follows it), so the restore applies there too.
-			sb.WriteString(headingPills(title[proseStart:s.start], palette, true))
+			sb.WriteString(headingPills(title[proseStart:s.start], palette, true, depth))
 			sb.WriteString(title[s.start:s.end])
 			proseStart = s.end
 		}
-		sb.WriteString(headingPills(title[proseStart:], palette, false))
-		return sub[1] + sb.String()
+		sb.WriteString(headingPills(title[proseStart:], palette, false, depth))
+		return sub[1] + sub[2] + sub[3] + sb.String()
 	})
 }
 
@@ -652,9 +659,12 @@ func decorateHeading(line string, palette Palette) string {
 // follows the pill — inside the fragment, or (more) in a later fragment —
 // "\x1b[1m" + palette.Heading reopens the bold weight and mdHeading
 // foreground the host's headingInline opened (the same reopen()
-// decorateProse applies inside a bold span). A pill ending the title takes
-// no reopen: the host restores nothing at line end either.
-func headingPills(fragment string, palette Palette, more bool) string {
+// decorateProse applies inside a bold span), plus "\x1b[4m" when depth is 1:
+// the host underlines the whole H1 title (headingInline), and a pill's own
+// SGR close drops that underline too, so the text after a mid-line H1 pill
+// would lose it without the restore. A pill ending the title takes no
+// reopen: the host restores nothing at line end either.
+func headingPills(fragment string, palette Palette, more bool, depth int) string {
 	var sb strings.Builder
 	sb.Grow(len(fragment) + 32)
 	pos := 0
@@ -670,6 +680,9 @@ func headingPills(fragment string, palette Palette, more bool) string {
 			reopen := ""
 			if m[1] < len(fragment) || more {
 				reopen = "\x1b[1m" + palette.Heading
+				if depth == 1 {
+					reopen += "\x1b[4m"
+				}
 			}
 			sb.WriteString(pill(fragment[m[6]:m[7]], palette) + reopen)
 		}
@@ -699,7 +712,10 @@ func withLabelIcon(label string) string {
 	return icon + " " + label
 }
 
-// pill renders one [[label]] as a colored chip (upstream pill).
+// pill renders one [[label]] as a colored chip (upstream pill). The leading
+// "\x1b[24m" cancels the underline the host's H1 title inherits
+// (headingInline underlines depth 1), including both the left and right
+// caps; outside a heading the SGR is a no-op.
 func pill(label string, palette Palette) string {
 	style := palette.Pills[ToneOf(label)]
 	d := splitLabel(label)
@@ -726,7 +742,7 @@ func pill(label string, palette Palette) string {
 	// pad stays inside the \x1b[1m … \x1b[22;27m\x1b[39m\x1b[49m span so a
 	// line-end wrap cannot clip the padding of a square chip before the
 	// reset.
-	return capL + style.Label + "\x1b[1m" + pad + text + pad + "\x1b[22;27m\x1b[39m\x1b[49m" + capR
+	return "\x1b[24m" + capL + style.Label + "\x1b[1m" + pad + text + pad + "\x1b[22;27m\x1b[39m\x1b[49m" + capR
 }
 
 // span is a protected [start, end) byte range of a line: its content is
