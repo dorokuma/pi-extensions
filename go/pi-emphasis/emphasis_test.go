@@ -2142,8 +2142,9 @@ func TestEmailSuffixBoundaryCarriesNoEscape(t *testing.T) {
 	}
 }
 
-// TestAdjacentBareEmailCarryNotFlushedEarly: two bare emails separated only by
-// a '-'/'_' run must not have the carry escapes flushed onto the second
+// TestAdjacentBareEmailCarryNotFlushedEarly: bare emails separated only by a
+// '-'/'_' run, or chained three-and-more deep with an isolated '@' glue
+// between spans, must not have the carry escapes flushed onto the next
 // address's left edge — the host glues the escape tail into a fake mailto
 // (e.g. "mailto:208m@e.f") when an SGR escape sits right before the '@'.
 func TestAdjacentBareEmailCarryNotFlushedEarly(t *testing.T) {
@@ -2153,6 +2154,9 @@ func TestAdjacentBareEmailCarryNotFlushedEarly(t *testing.T) {
 		{in: "✓a@b.c-d@e.f", contiguous: "a@b.c-d@e.f"},
 		{in: "[[Done]]a@b.c-d@e.f", contiguous: "a@b.c-d@e.f"},
 		{in: "**a@b.c_d@e.f**", contiguous: "a@b.c_d@e.f"},
+		{in: "**a@b.c-d@e.f-g@h.i**", contiguous: "a@b.c-d@e.f-g@h.i"},
+		{in: "**a@b.c-@e.f-g@h.i**", contiguous: "a@b.c-@e.f-g@h.i"},
+		{in: "**a@b.c@d.e@f.g**", contiguous: "a@b.c@d.e@f.g"},
 	}
 	for _, c := range cases {
 		t.Run(c.in, func(t *testing.T) {

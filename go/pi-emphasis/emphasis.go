@@ -2466,6 +2466,12 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 			}
 			n += len(tail)
 		}
+		// An isolated '@' left after the tail scan is the glue to the next
+		// bare email span: ride it verbatim so the carry stays held for that
+		// address instead of flushing onto its left edge.
+		if moveEscapes && chunk[n:] == "@" {
+			n++
+		}
 		for n > 0 {
 			switch {
 			case d.open != "" && strings.HasPrefix(out[i:], d.open):
