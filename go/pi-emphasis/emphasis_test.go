@@ -255,15 +255,61 @@ func TestHeadingPillRestoresStyle(t *testing.T) {
 	}
 }
 
+// TestH1PillRestoresUnderline is the bug regression for the H1 underline:
+// the host underlines the whole H1 title (headingInline, depth 1), so a
+// pill's leading \x1b[24m cancels it inside the chip and a mid-line H1 pill
+// reopens \x1b[4m after itself; H2-H6 and a line-end H1 pill stay bare.
+func TestH1PillRestoresUnderline(t *testing.T) {
+	t.Setenv("PI_EMPHASIS_ROUND_CAPS", "")
+	p := testPalette()
+
+	// Mid-line H1 pill: \x1b[24m before the chip and \x1b[4m in the reopen.
+	out := Decorate("# [[Done]] x", p)
+	at := strings.Index(out, "x")
+	if at < 0 {
+		t.Fatalf("title text missing: %q", out)
+	}
+	capAt := strings.Index(out, "\ue0b6")
+	if i := strings.Index(out, "\x1b[24m"); capAt < 0 || i < 0 || i >= capAt {
+		t.Fatalf("pill did not cancel underline before the left cap: %q", out)
+	}
+	if i := strings.Index(out, "\x1b[4m"); i < 0 || i > at {
+		t.Errorf("H1 pill did not reopen the underline: %q", out)
+	}
+
+	// H2-H6: no underline anywhere.
+	for _, in := range []string{"## [[Done]] x", "### [[Done]] x"} {
+		if out := Decorate(in, p); strings.Contains(out, "\x1b[4m") {
+			t.Errorf("%q took an underline escape: %q", in, out)
+		}
+	}
+
+	// H1 pill ending the title: no reopen, so no \x1b[4m; the pill still
+	// carries the leading \x1b[24m.
+	outEnd := Decorate("# [[Done]]", p)
+	if strings.Contains(outEnd, "\x1b[4m") {
+		t.Errorf("line-end H1 pill took a reopen: %q", outEnd)
+	}
+	if i := strings.Index(outEnd, "\x1b[24m"); i < 0 {
+		t.Errorf("line-end H1 pill lost the leading \\x1b[24m: %q", outEnd)
+	}
+}
+
 // TestHeadingProtectedSpansStayLiteral keeps `[[...]]` inside a heading's
 // protected fragments verbatim — the same protectedSpans contract prose
 // obeys: inline code spans, and a link the host's markedInlineLink scan
 // accepts (here the inner `[x]](url)` portion resolves as the link, so the
 // label text stays literal).
+//
+// The second case changed with the PR #10 pill skip: `[[x]](url)` inside a
+// longer label is no longer swallowed as one inline link (the nested `[[`
+// pair makes the host's markedInlineLink fail anyway), so the `[[x]]` draws
+// as a pill and the `(url)` tail stays literal — plain() renders the pill
+// as `|x|`.
 func TestHeadingProtectedSpansStayLiteral(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"## 修复 `[[Done]]` 的显示", "## 修复 `[[Done]]` 的显示"},
-		{"## 查看 [文档 [[x]](https://example.com) 说明", "## 查看 [文档 [[x]](https://example.com) 说明"},
+		{"## 查看 [文档 [[x]](https://example.com) 说明", "## 查看 [文档 |x|(https://example.com) 说明"},
 	}
 	for _, c := range cases {
 		if got := plain(c.in); got != c.want {
@@ -1907,4 +1953,319 @@ func TestStaleGenerationGuards(t *testing.T) {
 		t.Fatalf("stale gray transform overwrote the red cache: s.built = %+v", st3.built)
 	}
 	st3.mu.RUnlock()
+}
+
+// ── reference links, autolinks, bare URLs and emails ──────────────────────
+
+// TestRefLinkProtected keeps a reference link byte-identical: the host's
+// markedInlineReflink renders [label][ref] as a link too, so an escape
+// injected inside the label or the [ref] tail shatters it.
+func TestRefLinkProtected(t *testing.T) {
+	cases := []struct{ in, core string }{
+		{"See [**PR #443**][ref] now", "[**PR #443**][ref]"},
+		{"See [a → b][ref] now", "[a → b][ref]"},
+	}
+	for _, c := range cases {
+		if out := Decorate(c.in, testPalette()); !strings.Contains(out, c.core) {
+			t.Errorf("reference link modified\nin  %q\nout %q", c.in, out)
+		}
+	}
+}
+
+// TestAngleAutolinkProtected keeps <scheme:...> verbatim: an escape injected
+// inside it shatters the bracket pair the host's markedInlineAutolink needs.
+func TestAngleAutolinkProtected(t *testing.T) {
+	in := "See <https://example.com/a__b__c> now"
+	if out := Decorate(in, testPalette()); out != in {
+		t.Fatalf("angle autolink modified:\ngot  %q\nwant %q", out, in)
+	}
+}
+
+// TestBareURLProtected keeps every host-recognised bare URL prefix verbatim:
+// an escape inside it would mix into the href the host builds.
+func TestBareURLProtected(t *testing.T) {
+	for _, in := range []string{
+		"Visit https://example.com/a__b__c now",
+		"Visit www.example.com/a__b__c now",
+		"Visit ftp://example.com/a__b__c now",
+	} {
+		if out := Decorate(in, testPalette()); out != in {
+			t.Errorf("bare URL modified:\nin   %q\nout  %q", in, out)
+		}
+	}
+}
+
+// TestBoldCloseAfterBareURL keeps every SGR escape off a bare URL's right
+// edge: the host's GFM autolink swallows a glued escape into the href, so a
+// bold close that lands before the chunk's first whitespace is dropped. A
+// close after whitespace is separated from the URL and stays, and the email
+// path keeps its close behind the closing marker.
+func TestBoldCloseAfterBareURL(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	open, close := splitColorize(p.Bold)
+	const url = "https://example.com/a__b__c"
+	const balanced = "https://en.wikipedia.org/wiki/Foo_(bar)"
+	cases := []struct{ name, in, want string }{
+		{"balanced URL then bold close", "**" + balanced + "**", "**" + open + balanced + "**"},
+		{"dot then bold close", "**" + url + ".** done", "**" + open + url + ".** done"},
+		{"comma then bold close", "**" + url + ",** done", "**" + open + url + ",** done"},
+		{"paren then bold close", "**" + url + ")** done", "**" + open + url + ")** done"},
+		{"plain URL then bold close", "**" + url + "** done", "**" + open + url + "** done"},
+		{"multiple bold spans", "**" + url + "** and **more**", "**" + open + url + "** and **" + open + "more" + close + "**"},
+		{"close after whitespace kept", "**see " + url + ", ok**", "**" + open + "see " + url + ", ok" + close + "**"},
+		{"email path unchanged", "**person@example.com** done", "**person@example.com" + open + "**" + close + " done"},
+	}
+	for _, c := range cases {
+		if out := Decorate(c.in, p); out != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, out, c.want)
+		}
+	}
+}
+
+// TestEmailLeftEdgeCarriesNoEscape covers the five shapes whose bold, pill or
+// mark escape used to hug a bare email's left edge (the host renders that
+// escape into the mailto): every form keeps the address intact and free of an
+// escape on its left.
+func TestEmailLeftEdgeCarriesNoEscape(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	cases := []struct{ in, addr string }{
+		{"**person@example.com**", "person@example.com"},
+		{"[[Done]]person@example.com", "person@example.com"},
+		{"✓person@example.com", "person@example.com"},
+		{"→person@example.com", "person@example.com"},
+		{"user__x__y@example.com", "user__x__y@example.com"},
+	}
+	for _, c := range cases {
+		out := Decorate(c.in, p)
+		at := strings.Index(out, c.addr)
+		if at < 0 {
+			t.Errorf("%q: email text not intact: %q", c.in, out)
+			continue
+		}
+		for _, loc := range ansiRe.FindAllStringIndex(out, -1) {
+			if loc[1] == at {
+				t.Errorf("%q: escape hugs the email's left edge: %q", c.in, out)
+				break
+			}
+		}
+	}
+}
+
+// TestIntrawordUnderscoreNotBold: CommonMark forbids intraword "__" emphasis,
+// so an identifier keeps its underscores while a real __bold__ still colors.
+func TestIntrawordUnderscoreNotBold(t *testing.T) {
+	p := testPalette()
+	if out := Decorate("Check foo__bar__baz identifier", p); out != "Check foo__bar__baz identifier" {
+		t.Errorf("intraword __ was colored: %q", out)
+	}
+	if out := Decorate("Check __bold__ word", p); !strings.Contains(out, "<mdLink>bold</>") {
+		t.Errorf("__bold__ not colored: %q", out)
+	}
+}
+
+// Review regressions use the real decoration output and matcher return values.
+func TestUnclosedBoldEndingBareURL(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	const url = "https://example.com/a__b__c"
+	out := Decorate("**See "+url, p)
+	open, _ := splitColorize(p.Bold)
+	if !strings.HasPrefix(out, "**"+open) || !strings.HasSuffix(out, url) {
+		t.Fatalf("unclosed bold must color text without an escape after URL: %q", out)
+	}
+}
+
+func TestBareEmailProtectsGreedyRun(t *testing.T) {
+	p := testPalette()
+	cases := []struct{ in, span string }{
+		{"__person@example.com__", "__person@example.com"},
+		{"person@example.com_", "person@example.com"},
+		{"person@example.com-", "person@example.com"},
+		{"person@example.com", "person@example.com"},
+	}
+	for _, c := range cases {
+		if n := matchBareEmail(c.in, 0); n != len(c.span) {
+			t.Errorf("matchBareEmail(%q) = %d, want %d", c.in, n, len(c.span))
+		}
+		spans := protectedSpans(c.in)
+		if len(spans) != 1 || spans[0].kind != spanBareEmail || c.in[spans[0].start:spans[0].end] != c.span {
+			t.Errorf("protectedSpans(%q) = %+v, want email span %q", c.in, spans, c.span)
+		}
+		if out := Decorate(c.in, p); out != c.in {
+			t.Errorf("email-shaped run changed: %q -> %q", c.in, out)
+		}
+	}
+}
+
+// TestEmailSuffixBoundaryCarriesNoEscape keeps the host's (?![-_]) lookahead
+// on the original suffix, including runs that contain a closing __ marker.
+func TestEmailSuffixBoundaryCarriesNoEscape(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	open, close := splitColorize(p.Bold)
+	const addr = "person@example.com"
+	cases := []struct{ in, suffix, tail string }{
+		{in: "**person@example.com_**", suffix: "_"},
+		{in: "**person@example.com-**", suffix: "-"},
+		{in: "[[Done]]person@example.com_", suffix: "_"},
+		{in: "✓person@example.com_", suffix: "_"},
+		{in: "**person@example.com_-__**", suffix: "_-__"},
+		{in: "__see ✓person@example.com___ done", suffix: "___", tail: close + " done"},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			out := Decorate(c.in, p)
+			if !strings.Contains(out, addr+c.suffix) || strings.Contains(out, addr+"\x1b") {
+				t.Fatalf("escape splits email suffix %q: %q", c.suffix, out)
+			}
+			if !strings.Contains(out, "\x1b[") {
+				t.Fatalf("decoration was disabled: %q", out)
+			}
+			if c.tail != "" && !strings.HasSuffix(out, c.tail) {
+				t.Fatalf("suffix lost its bold close: %q, want tail %q", out, c.tail)
+			}
+		})
+	}
+	clean := []struct{ in, want string }{
+		{in: "**person@example.com**", want: "**" + addr + open + "**" + close},
+		{in: "**person@example.com** done", want: "**" + addr + open + "**" + close + " done"},
+		{in: "__person@example.com__", want: "__person@example.com__"},
+	}
+	for _, prefix := range []string{"[[Done]]", "✓"} {
+		body, escapes := splitTrailingEscapes(Decorate(prefix, p), open, close)
+		clean = append(clean, struct{ in, want string }{in: prefix + addr, want: body + addr + escapes})
+	}
+	for _, c := range clean {
+		t.Run(c.in, func(t *testing.T) {
+			if out := Decorate(c.in, p); out != c.want {
+				t.Fatalf("clean email changed: got %q, want %q", out, c.want)
+			}
+		})
+	}
+}
+
+// TestAdjacentBareEmailCarryNotFlushedEarly: bare emails separated only by a
+// '-'/'_' run, or chained three-and-more deep with an isolated '@' glue
+// between spans, must not have the carry escapes flushed onto the next
+// address's left edge — the host glues the escape tail into a fake mailto
+// (e.g. "mailto:208m@e.f") when an SGR escape sits right before the '@'.
+func TestAdjacentBareEmailCarryNotFlushedEarly(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	cases := []struct{ in, contiguous string }{
+		{in: "**a@b.c-d@e.f**", contiguous: "a@b.c-d@e.f"},
+		{in: "✓a@b.c-d@e.f", contiguous: "a@b.c-d@e.f"},
+		{in: "[[Done]]a@b.c-d@e.f", contiguous: "a@b.c-d@e.f"},
+		{in: "**a@b.c_d@e.f**", contiguous: "a@b.c_d@e.f"},
+		{in: "**a@b.c-d@e.f-g@h.i**", contiguous: "a@b.c-d@e.f-g@h.i"},
+		{in: "**a@b.c-@e.f-g@h.i**", contiguous: "a@b.c-@e.f-g@h.i"},
+		{in: "**a@b.c@d.e@f.g**", contiguous: "a@b.c@d.e@f.g"},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			out := Decorate(c.in, p)
+			if !strings.Contains(out, c.contiguous) {
+				t.Fatalf("escape splits adjacent emails %q: %q", c.contiguous, out)
+			}
+			if !strings.Contains(out, "\x1b[") {
+				t.Fatalf("decoration was disabled: %q -> %q", c.in, out)
+			}
+		})
+	}
+}
+
+func TestBareURLBackpedalClosers(t *testing.T) {
+	const url = "https://en.wikipedia.org/wiki/Foo_(bar)"
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	open, _ := splitColorize(p.Bold)
+	if out := Decorate("**"+url+"**", p); out != "**"+open+url+"**" {
+		t.Errorf("balanced URL must precede bold marker, not an escape: %q", out)
+	}
+	cases := []struct{ in, want string }{
+		{in: url + "**", want: url},
+		{in: url + ")", want: url},
+		{in: "https://example.com/a__b__c~~", want: "https://example.com/a__b__c"},
+	}
+	for _, c := range cases {
+		if n := matchBareURL(c.in, 0); n != len(c.want) {
+			t.Errorf("URL span for %q has length %d, want %d", c.in, n, len(c.want))
+		}
+	}
+	in := "~~https://example.com/a__b__c~~"
+	spans := protectedSpans(in)
+	if len(spans) != 1 || spans[0].kind != spanBareURL || in[spans[0].start:spans[0].end] != "https://example.com/a__b__c" {
+		t.Errorf("strikethrough delimiters swallowed by URL span: %+v", spans)
+	}
+}
+
+func TestIntrawordUnderscoreAfterActionPill(t *testing.T) {
+	t.Setenv("PI_EMPHASIS_PILL_ICONS", "1")
+	out := Decorate("[[**See:** a__b]] __c__", testPalette())
+	if !strings.HasSuffix(out, " __<mdLink>c</>__") {
+		t.Errorf("rewritten action pill shifted following bold marker: %q", out)
+	}
+	if out := Decorate(`a\\__bold__`, testPalette()); out != `a\\__<mdLink>bold</>__` {
+		t.Errorf("even backslashes hid marker's immediate neighbour: %q", out)
+	}
+}
+
+func TestAngleEmailDomainLabels(t *testing.T) {
+	cases := []struct {
+		in    string
+		valid bool
+	}{
+		{in: "<user@xn--nxasmq6b.com>", valid: true},
+		{in: "<user@" + strings.Repeat("a", 63) + ".com>", valid: true},
+		{in: "<user@" + strings.Repeat("a", 64) + ".com>", valid: false},
+		{in: "<user@example.com->", valid: false},
+		{in: "<user@example.com_>", valid: false},
+		{in: "<user@-example.com>", valid: false},
+	}
+	for _, c := range cases {
+		want := 0
+		if c.valid {
+			want = len(c.in)
+		}
+		if n := matchAngleAutolink(c.in, 0); n != want {
+			t.Errorf("angle email %q length = %d, want %d", c.in, n, want)
+		}
+		if c.valid {
+			if out := Decorate(c.in, testPalette()); out != c.in {
+				t.Errorf("valid angle email changed: %q", out)
+			}
+		}
+	}
+}
+
+func TestRefLinkLeadingWhitespace(t *testing.T) {
+	const link = "[label][ ref]"
+	if n := matchRefLinkTail(link, 0); n != len(link) {
+		t.Errorf("leading-space reference length = %d, want %d", n, len(link))
+	}
+	in := link + "\n\n[ref]: https://example.com"
+	if out := Decorate(in, testPalette()); out != in {
+		t.Errorf("reference with definition changed: %q", out)
+	}
+	in = "[**label**][ ref]\n\n[ref]: https://example.com"
+	if out := Decorate(in, testPalette()); out != in {
+		t.Errorf("bold reference label was decorated: %q", out)
+	}
+	for _, ref := range []string{" ", "\t", "\u00a0"} {
+		if n := matchRefLinkTail("[label]["+ref+"]", 0); n != 0 {
+			t.Errorf("whitespace-only reference matched: %q, length %d", ref, n)
+		}
+	}
+}
+
+// TestPillBeatsLinkLabel keeps the pill precedence: [[Done]] draws as a pill
+// and the text after it stays literal, and the lead-label icon plus pill still
+// render.
+func TestPillBeatsLinkLabel(t *testing.T) {
+	p := testPalette()
+	if got := plainP("**Contact:** @synthetic [[Done]]", p); !strings.Contains(got, "Contact:") || !strings.Contains(got, "Done") || strings.Count(got, "|") != 2 {
+		t.Errorf("lead label icon or pill lost: %q", got)
+	}
+	if got := Decorate("[[Done]][**details**](https://example.com)", p); !strings.Contains(got, "[**details**](https://example.com)") {
+		t.Errorf("link after pill not protected: %q", got)
+	}
+	if got := plainP("[[Done]](note)", p); !strings.HasSuffix(got, "(note)") {
+		t.Errorf("literal (note) lost after pill: %q", got)
+	}
 }
