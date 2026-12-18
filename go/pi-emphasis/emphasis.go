@@ -1176,6 +1176,12 @@ var bareURLBodyRe = regexp.MustCompile(`^(?:(?:[hH][tT][tT][pP][sS]?|[fF][tT][pP
 //	[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+
 var bareEmailRe = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+`)
 
+// bareEmailTailRe is the host's domain shape after an '@' that continues a
+// bare email whose local part ended before a '-'/'_' run: carried escapes
+// must ride past it, or the host glues the escape tail into a fake mailto
+// ("mailto:208m@e.f"). Repeated matches cover chained '@' tails.
+var bareEmailTailRe = regexp.MustCompile(`^@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])*`)
+
 // matchBareURL returns the byte length of the bare URL s opens with, or 0:
 // markedInlineURL's URL alternative, then the host's markedInlineBackpedal
 // right-trim (rules.ts:176) that keeps sentence punctuation and emphasis
@@ -2449,9 +2455,18 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 	d.afterBareURL = false
 	if d.carry != "" {
 		// Keep scanning the whole chunk so '__' still updates inBold. Move
-		// its colour escapes along with the carry past the raw suffix run.
+		// its colour escapes along with the carry past the raw suffix run and
+		// any '@' continuation the host would glue to the escape tail.
 		i := 0
-		for n := len(chunk) - len(strings.TrimLeft(chunk, "-_")); n > 0; {
+		n := len(chunk) - len(strings.TrimLeft(chunk, "-_"))
+		for {
+			tail := bareEmailTailRe.FindString(chunk[n:])
+			if tail == "" {
+				break
+			}
+			n += len(tail)
+		}
+		for n > 0 {
 			switch {
 			case d.open != "" && strings.HasPrefix(out[i:], d.open):
 				d.carry += d.open
@@ -2465,13 +2480,20 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 				n--
 			}
 		}
-		d.writeCarry()
+		if !moveEscapes {
+			d.writeCarry()
+		}
 		out = out[i:]
 	}
 	if moveEscapes {
 		body, escapes := splitTrailingEscapes(out, d.open, d.close)
-		d.buf().WriteString(body)
-		d.carry = escapes
+		if body != "" {
+			d.writeCarry()
+			d.buf().WriteString(body)
+			d.carry = escapes
+		} else {
+			d.carry += escapes
+		}
 		return
 	}
 	d.buf().WriteString(out)
@@ -2527,8 +2549,10 @@ func (d *lineDecorator) protected(text string, kind spanKind) {
 	d.buf().WriteString(text)
 	end := d.chunkEnd + len(text)
 	// An escape between a domain and '-'/'_' would flip (?![-_]) into a
-	// match. The next prose chunk flushes the carry after that suffix run.
-	if kind != spanBareEmail || end == len(d.raw) || d.raw[end] != '-' && d.raw[end] != '_' {
+	// match, and one before an '@' continuation would glue the escape tail
+	// into a fake mailto. The next prose chunk flushes the carry after that
+	// suffix run and any '@' tail.
+	if kind != spanBareEmail || end == len(d.raw) || d.raw[end] != '-' && d.raw[end] != '_' && d.raw[end] != '@' {
 		d.writeCarry()
 	}
 	if d.inBold != "" && kind != spanBareURL && kind != spanBareEmail {

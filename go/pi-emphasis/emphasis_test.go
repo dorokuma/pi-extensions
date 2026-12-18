@@ -2142,6 +2142,31 @@ func TestEmailSuffixBoundaryCarriesNoEscape(t *testing.T) {
 	}
 }
 
+// TestAdjacentBareEmailCarryNotFlushedEarly: two bare emails separated only by
+// a '-'/'_' run must not have the carry escapes flushed onto the second
+// address's left edge — the host glues the escape tail into a fake mailto
+// (e.g. "mailto:208m@e.f") when an SGR escape sits right before the '@'.
+func TestAdjacentBareEmailCarryNotFlushedEarly(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	cases := []struct{ in, contiguous string }{
+		{in: "**a@b.c-d@e.f**", contiguous: "a@b.c-d@e.f"},
+		{in: "✓a@b.c-d@e.f", contiguous: "a@b.c-d@e.f"},
+		{in: "[[Done]]a@b.c-d@e.f", contiguous: "a@b.c-d@e.f"},
+		{in: "**a@b.c_d@e.f**", contiguous: "a@b.c_d@e.f"},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			out := Decorate(c.in, p)
+			if !strings.Contains(out, c.contiguous) {
+				t.Fatalf("escape splits adjacent emails %q: %q", c.contiguous, out)
+			}
+			if !strings.Contains(out, "\x1b[") {
+				t.Fatalf("decoration was disabled: %q -> %q", c.in, out)
+			}
+		})
+	}
+}
+
 func TestBareURLBackpedalClosers(t *testing.T) {
 	const url = "https://en.wikipedia.org/wiki/Foo_(bar)"
 	p := CreatePalette(themePair(t, "\x1b[90m"))
