@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
 ### Fixed
 
 - **H1 标题胶囊的下划线**：`pill()` 现先写 `\x1b[24m` 关掉 H1 继承的下划线，`headingPills` 在胶囊后仍有标题文本时再于 reopen 补回 `\x1b[4m`（仅 H1；H2–H6 与行尾胶囊不产生 reopen）。
