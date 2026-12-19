@@ -3,6 +3,7 @@ package rpivaskuserquestion
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -1572,5 +1573,121 @@ func TestWireInlineUserSubmitDoesNotTriggerExternalClose(t *testing.T) {
 	answers, _ := details["answers"].([]any)
 	if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
 		t.Fatalf("user-submitted answers = %v, want A", details)
+	}
+}
+
+// TestQuestionnaireSessionCloseExternallyBeforeAndAfterRender verifies that
+// CloseExternally never wakes the SDK invalidate callback before the first
+// synchronous Render has run (otherwise ui.custom.close can race ahead of the
+// ui.custom request frame and deadlock waitCall), while the first Render still
+// panics to close the mount and post-render CloseExternally still wakes
+// invalidate.
+func TestQuestionnaireSessionCloseExternallyBeforeAndAfterRender(t *testing.T) {
+	assertRenderPanics := func(t *testing.T, s *QuestionnaireSession) {
+		t.Helper()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			_ = s.Render(80)
+		}()
+		if recovered == nil {
+			t.Fatal("Render did not panic after CloseExternally")
+		}
+		if got, ok := recovered.(string); !ok || got != errQuestionnaireExternallyClosed {
+			t.Fatalf("Render panic = %#v, want %q", recovered, errQuestionnaireExternallyClosed)
+		}
+	}
+
+	t.Run("CloseExternally before SetInvalidate does not wake invalidate prematurely", func(t *testing.T) {
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		session.CloseExternally()
+
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+		if invalidates != 0 {
+			t.Fatalf("SetInvalidate invoked callback %d times before first Render, want 0", invalidates)
+		}
+		assertRenderPanics(t, session)
+	})
+
+	t.Run("CloseExternally after SetInvalidate but before first Render does not wake invalidate", func(t *testing.T) {
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+
+		session.CloseExternally()
+		if invalidates != 0 {
+			t.Fatalf("CloseExternally invoked invalidate %d times before first Render, want 0", invalidates)
+		}
+		assertRenderPanics(t, session)
+	})
+
+	t.Run("CloseExternally after first Render wakes invalidate once and subsequent Render panics", func(t *testing.T) {
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+
+		if lines := session.Render(80); len(lines) == 0 {
+			t.Fatal("initial Render returned no lines")
+		}
+		session.CloseExternally()
+		if invalidates != 1 {
+			t.Fatalf("CloseExternally invoked invalidate %d times after first Render, want 1", invalidates)
+		}
+		// Idempotent: a second call must not wake invalidate again.
+		session.CloseExternally()
+		if invalidates != 1 {
+			t.Fatalf("second CloseExternally invoked invalidate %d times, want 1", invalidates)
+		}
+		assertRenderPanics(t, session)
+	})
+}
+
+// TestWireInlineConcurrentPreMountAnswer races rpiv:ask-user:answer dispatches
+// against inline tool_call mounting without waiting for ui.custom to arrive on
+// the wire. Across repeated rounds this exercises the Open→Attach, Attach→Custom,
+// SetInvalidate→beginHostCall("ui.custom") and initial Render windows; none may
+// drop the answer or deadlock waitCall.
+func TestWireInlineConcurrentPreMountAnswer(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	const rounds = 15
+	for i := 0; i < rounds; i++ {
+		reqID := fmt.Sprintf("req-race-%d", i)
+		callID := fmt.Sprintf("call-race-%d", i)
+
+		h.sendToolCall(reqID, callID, oneQuestionArgs("Race inline?"))
+
+		// Fire answers without waiting for ui.custom mount. If the first dispatch
+		// arrives before execute() opens the questionnaire, retry until the
+		// channel accepts it (ok: true).
+		for attempt := 0; ; attempt++ {
+			dispatchID := fmt.Sprintf("%s-disp-%d", reqID, attempt)
+			h.sendAnswerDispatch(dispatchID, answerPayload(callID, dispatchID, 0))
+			h.waitEvent("verdict for "+dispatchID, func() bool {
+				return h.emitFor(dispatchID) != nil
+			})
+			emit := h.emitFor(dispatchID)
+			if ok, _ := emit.json["ok"].(bool); ok {
+				break
+			}
+			if attempt >= 50 {
+				t.Fatalf("round %d: answer was never accepted, last verdict = %v", i, emit.json)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		h.waitEvent("tool_call response for "+reqID, func() bool {
+			return h.sawResponse(reqID)
+		})
+		details := toolResultDetails(t, h.response(reqID))
+		if cancelled, _ := details["cancelled"].(bool); cancelled {
+			t.Fatalf("round %d: tool result cancelled: %v", i, details)
+		}
+		answers, _ := details["answers"].([]any)
+		if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+			t.Fatalf("round %d: answers = %v, want A", i, details)
+		}
 	}
 }

@@ -556,6 +556,14 @@ func mountQuestionnaire(
 	})
 	defer open.Detach()
 
+	// Re-check after Attach: Settle does not replay an answer accepted in the
+	// window between the entry check above and Attach. Returning here avoids
+	// mounting ctx.Custom at all while deferred open.Detach and
+	// removeCollapseKeyListener release every local resource.
+	if settled := open.Settled(); settled != nil {
+		return settled, true
+	}
+
 	// PiG owns the OSC 7501 lifecycle; resolved per mount so locale changes take effect (+2.16.0).
 	options := sdk.RemoteOverlayOptions{
 		Blocked: &sdk.RemoteOverlayBlocked{

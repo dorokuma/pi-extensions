@@ -85,9 +85,14 @@ type QuestionnaireSession struct {
 	done             func(QuestionnaireResult)
 	finished         bool
 	externallyClosed bool
+	rendered         bool
 	pending          *QuestionnaireResult
 	invalidate       func()
 }
+
+// errQuestionnaireExternallyClosed is the panic sentinel Render raises when an
+// inline mount is dismissed by an external rpiv:ask-user:answer event.
+const errQuestionnaireExternallyClosed = "questionnaire settled externally"
 
 // NewQuestionnaireSession assembles the session: tabs, dialog, adapter, and the
 // initial projection.
@@ -218,20 +223,25 @@ func NewQuestionnaireSession(config QuestionnaireSessionConfig) *QuestionnaireSe
 }
 
 // SetInvalidate implements sdk.RemoteComponentInvalidator.
+// It only stores the callback without triggering a repaint: the SDK calls
+// SetInvalidate during overlay.start before beginHostCall("ui.custom") puts the
+// mount on the wire, so waking the background render loop here would emit
+// ui.custom.close before the host knows the component key, deadlocking
+// waitCall. Any pre-render CloseExternally is handled by the SDK's initial
+// synchronous Render call right after beginHostCall("ui.custom").
 func (s *QuestionnaireSession) SetInvalidate(fn func()) {
 	s.mu.Lock()
 	s.invalidate = fn
-	closed := s.externallyClosed
 	s.mu.Unlock()
-	if closed && fn != nil {
-		fn()
-	}
 }
 
 // CloseExternally marks a mounted inline session as settled by an external
 // rpiv:ask-user:answer event and wakes the SDK's render loop so it emits
-// ui.custom.close without waiting for a user keystroke. It is a no-op when
-// the session already finished through user input.
+// ui.custom.close without waiting for a user keystroke. Before the first
+// synchronous Render runs, it only sets the closed flag and skips RequestRender
+// so the SDK's initial post-beginHostCall Render triggers the sentinel close
+// instead of racing ui.custom.close ahead of ui.custom. It is a no-op when the
+// session already finished through user input.
 func (s *QuestionnaireSession) CloseExternally() {
 	s.mu.Lock()
 	if s.finished || s.externallyClosed {
@@ -240,8 +250,11 @@ func (s *QuestionnaireSession) CloseExternally() {
 	}
 	s.finished = true
 	s.externallyClosed = true
+	shouldRequest := s.rendered
 	s.mu.Unlock()
-	s.RequestRender()
+	if shouldRequest {
+		s.RequestRender()
+	}
 }
 
 // RequestRender asks the host to repaint. Before the SDK installs the callback
@@ -276,13 +289,14 @@ func (s *QuestionnaireSession) Render(width int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.rendered = true
 	if s.externallyClosed {
 		// Inline ui.custom mounts have no OverlayHandle in PiG SDK; panicking
 		// inside Render is recovered by sdk.(*remoteOverlay).render and sent
 		// as ui.custom.close, dismissing the inline dialog without waiting for
 		// a keystroke. mountQuestionnaire checks open.Settled() first and
 		// returns the accepted external answer.
-		panic("questionnaire settled externally")
+		panic(errQuestionnaireExternallyClosed)
 	}
 	if s.state.Collapsed {
 		// One dim row, exactly like the TS buildCollapsedRender: inline it sits in the
