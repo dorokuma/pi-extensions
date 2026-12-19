@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-20
+
+### Fixed
+
+- **inline 首问卷外部答案主动关闭**：首个 `ask_user_question` 占用 inline 编辑器槽位（`overlay: false`）时，PiG SDK 不会下发 `OverlayHandle`，导致收到外部 `rpiv:ask-user:answer` 结算后组件无法主动卸载、一直阻塞等待按键。现新增 `QuestionnaireSession.CloseExternally()` 在外部结算时唤醒 SDK 渲染循环触发 `ui.custom.close` 立即卸载 inline 对话框并释放 inline 槽位，`mountQuestionnaire` 在 `ctx.Custom` 返回后优先采纳已结算的外部答案，同时保证用户正常按键提交不受影响。
+
 ## [0.1.0] - 2026-12-09
 
 首次正式发布。`@juicesharp/rpiv-ask-user-question`（`2.15.0` 基线）的 PiG 原生 Go 移植版本，并合入上游 `2.16.0` 的对话记录渲染修复与阻塞状态上报。
@@ -17,5 +23,6 @@
 
 - 合入 `2.16.0` `view/transcript.ts` 回放兼容与宽度保护：新增 `recordedQuestions` 解码双层 JSON 编码参数并容错非数组/非对象元素；`widthLines.Render` 统一按终端宽度截断每一行输出，防止超宽行导致 TUI 异常。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.0...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.1...HEAD
+[0.1.1]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.0...go/rpiv-ask-user-question/v0.1.1
 [0.1.0]: https://github.com/dorokuma/pi-extensions/releases/tag/go/rpiv-ask-user-question/v0.1.0

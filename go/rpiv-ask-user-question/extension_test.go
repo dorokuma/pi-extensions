@@ -806,7 +806,8 @@ type wireHost struct {
 	// pendingCustom is owned by the pump alone: ui.custom calls the host holds
 	// until the matching ui.custom.close notify arrives, keyed by component
 	// key.
-	pendingCustom map[string]string
+	pendingCustom       map[string]string
+	propagateCloseError bool
 
 	// Observed state, owned by the test goroutine (written only while draining
 	// events).
@@ -814,6 +815,8 @@ type wireHost struct {
 	verdicts        []wireEmit
 	responses       map[string]map[string]any
 	mountedKeys     []string
+	mountedOverlays map[string]bool
+	closeErrors     map[string]string
 }
 
 // wireEvent is one classified frame the pump produced. Only the test
@@ -838,6 +841,7 @@ type wireEvent struct {
 
 	// notify frames (ui.custom.close):
 	closeKey string
+	closeErr string
 }
 
 // wireEmit is one events.emit call the extension made.
@@ -849,30 +853,41 @@ type wireEmit struct {
 }
 
 // newWireHost builds the extension, starts it over a pipe and runs the
-// register→ready handshake.
+// register→ready handshake with the inline slot held so every mount is an
+// overlay.
 func newWireHost(t *testing.T) *wireHost {
+	t.Helper()
+	return startWireHost(t, true, false)
+}
+
+func startWireHost(t *testing.T, forceOverlay, propagateCloseError bool) *wireHost {
 	t.Helper()
 	t.Setenv("PIG_EXT_SOCKET", "")
 	t.Setenv("HOME", t.TempDir())
 
-	// These flows exercise the external-answer path, which closes a mounted
-	// dialog through its OverlayHandle — a path only an overlay presentation
-	// has. Holding the inline slot makes every mount an overlay, the
-	// presentation a second concurrent questionnaire would get in production.
-	release := claimInlineSlot()
-	if release == nil {
-		t.Fatal("the inline slot was already held")
+	if forceOverlay {
+		// These flows exercise the overlay external-answer path, which closes a
+		// mounted dialog through its OverlayHandle. Holding the inline slot makes
+		// every mount an overlay, the presentation a second concurrent
+		// questionnaire would get in production.
+		release := claimInlineSlot()
+		if release == nil {
+			t.Fatal("the inline slot was already held")
+		}
+		t.Cleanup(release)
 	}
-	t.Cleanup(release)
 
 	hostEnd, extEnd := net.Pipe()
 	h := &wireHost{
-		t:             t,
-		conn:          hostEnd,
-		runErr:        make(chan error, 1),
-		events:        make(chan wireEvent, 256),
-		responses:     map[string]map[string]any{},
-		pendingCustom: map[string]string{},
+		t:                   t,
+		conn:                hostEnd,
+		runErr:              make(chan error, 1),
+		events:              make(chan wireEvent, 256),
+		responses:           map[string]map[string]any{},
+		pendingCustom:       map[string]string{},
+		propagateCloseError: propagateCloseError,
+		mountedOverlays:     map[string]bool{},
+		closeErrors:         map[string]string{},
 	}
 	go func() { h.runErr <- Extension().RunWithConn(extEnd) }()
 
@@ -1007,15 +1022,29 @@ func (h *wireHost) pump() {
 			if stringArg(n, "method") == "ui.custom.close" {
 				args, _ := n["args"].(map[string]any)
 				ev.closeKey = stringArg(args, "key")
+				ev.closeErr = stringArg(args, "error")
 				// The component closed: end the pending ui.custom call as the
-				// host does, with no component result — the answer already
-				// travelled the answer channel.
+				// host does. When propagateCloseError is set, echo an error
+				// close back on call_result.error just like a real host.
 				if callID, ok := h.pendingCustom[ev.closeKey]; ok {
 					delete(h.pendingCustom, ev.closeKey)
-					h.writeRaw(map[string]any{
-						"type": "call_result", "id": callID,
-						"call_result": map[string]any{"result": nil},
-					})
+					if h.propagateCloseError && ev.closeErr != "" {
+						h.writeRaw(map[string]any{
+							"type": "call_result", "id": callID,
+							"call_result": map[string]any{
+								"error": map[string]any{"message": ev.closeErr},
+							},
+						})
+					} else {
+						var res any
+						if val, hasRes := args["result"]; hasRes {
+							res = map[string]any{"ok": true, "result": val}
+						}
+						h.writeRaw(map[string]any{
+							"type": "call_result", "id": callID,
+							"call_result": map[string]any{"result": res},
+						})
+					}
 				}
 			}
 			select {
@@ -1066,15 +1095,22 @@ func (h *wireHost) drain(ev wireEvent) {
 			}
 		case "ui.custom":
 			h.mountedKeys = append(h.mountedKeys, ev.key)
-			// Tell the extension the component mounted, so its OnHandle
-			// callback gets the handle an external answer closes through.
-			h.send(map[string]any{
-				"type": "notify",
-				"notify": map[string]any{
-					"method": "ui.custom.opened",
-					"args":   map[string]any{"key": ev.key, "hidden": false, "focused": true, "visible": true},
-				},
-			})
+			h.mountedOverlays[ev.key] = ev.overlay
+			// Only overlay mounts receive ui.custom.opened / OverlayHandle in
+			// PiG (context.go: args["hasHandle"] is set only when overlay==true).
+			if ev.overlay {
+				h.send(map[string]any{
+					"type": "notify",
+					"notify": map[string]any{
+						"method": "ui.custom.opened",
+						"args":   map[string]any{"key": ev.key, "hidden": false, "focused": true, "visible": true},
+					},
+				})
+			}
+		}
+	case "notify":
+		if ev.method == "ui.custom.close" && ev.closeKey != "" {
+			h.closeErrors[ev.closeKey] = ev.closeErr
 		}
 	case "response":
 		h.responses[ev.reqID] = ev.msg
@@ -1444,5 +1480,97 @@ func TestWireInvalidPayloadEmitsInvalidPayloadVerdict(t *testing.T) {
 	}
 	if got := stringArg(emit.json, "code"); got != string(RejectInvalidPayload) {
 		t.Fatalf("non-object verdict = %v, want code %q", emit.json, RejectInvalidPayload)
+	}
+}
+
+// TestWireInlineAnswerClosesFirstQuestionnaireWithoutKeystroke verifies that the
+// first questionnaire — which claims the inline editor slot (overlay: false, no
+// OverlayHandle) — dismisses itself immediately when an external
+// rpiv:ask-user:answer event settles it, without waiting for a user keystroke,
+// even when the host propagates the close error on ui.custom's call_result. It
+// also verifies that the inline slot is released so a subsequent questionnaire
+// claims inline presentation again.
+func TestWireInlineAnswerClosesFirstQuestionnaireWithoutKeystroke(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	h.sendToolCall("req-inline-1", "call-inline-1", oneQuestionArgs("Pick inline?"))
+	h.waitEvent("the first inline ui.custom mount", func() bool { return len(h.mountedKeys) >= 1 })
+	firstKey := h.mountedKeys[0]
+	if h.mountedOverlays[firstKey] {
+		t.Fatalf("first questionnaire mounted as overlay, want inline (overlay=false)")
+	}
+
+	h.sendAnswerDispatch("req-dispatch-inline-1", answerPayload("call-inline-1", "req-inline-a", 0))
+	h.waitEvent("the verdict emit of req-dispatch-inline-1", func() bool {
+		return h.emitFor("req-dispatch-inline-1") != nil
+	})
+	h.waitEvent("the first inline tool_call response", func() bool { return h.sawResponse("req-inline-1") })
+
+	emit := h.emitFor("req-dispatch-inline-1")
+	if ok, _ := emit.json["ok"].(bool); !ok {
+		t.Fatalf("verdict = %v, want ok:true", emit.json)
+	}
+	details := toolResultDetails(t, h.response("req-inline-1"))
+	if cancelled, _ := details["cancelled"].(bool); cancelled {
+		t.Fatalf("inline tool result cancelled: %v", details)
+	}
+	answers, _ := details["answers"].([]any)
+	if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+		t.Fatalf("inline tool answers = %v, want A", details)
+	}
+
+	// Inline slot must have been released on teardown so the next questionnaire
+	// also gets inline presentation.
+	h.sendToolCall("req-inline-2", "call-inline-2", oneQuestionArgs("Pick second inline?"))
+	h.waitEvent("the second inline ui.custom mount", func() bool { return len(h.mountedKeys) >= 2 })
+	secondKey := h.mountedKeys[1]
+	if h.mountedOverlays[secondKey] {
+		t.Fatalf("second questionnaire mounted as overlay, want inline slot released")
+	}
+
+	h.sendAnswerDispatch("req-dispatch-inline-2", answerPayload("call-inline-2", "req-inline-b", 1))
+	h.waitEvent("the second inline tool_call response", func() bool { return h.sawResponse("req-inline-2") })
+	details2 := toolResultDetails(t, h.response("req-inline-2"))
+	answers2, _ := details2["answers"].([]any)
+	if len(answers2) != 1 || stringArg(answers2[0].(map[string]any), "answer") != "B" {
+		t.Fatalf("second inline tool answers = %v, want B", details2)
+	}
+}
+
+// TestWireInlineUserSubmitDoesNotTriggerExternalClose verifies that a normal
+// user keystroke submission on an inline questionnaire closes cleanly with a
+// result and no close error (CloseExternally stays a no-op when the user won).
+func TestWireInlineUserSubmitDoesNotTriggerExternalClose(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	h.sendToolCall("req-inline-user", "call-inline-user", oneQuestionArgs("Pick by enter?"))
+	h.waitEvent("the inline ui.custom mount", func() bool { return len(h.mountedKeys) >= 1 })
+	key := h.mountedKeys[0]
+	if h.mountedOverlays[key] {
+		t.Fatalf("questionnaire mounted as overlay, want inline")
+	}
+
+	// Simulate user pressing Enter to pick the first option.
+	h.send(map[string]any{
+		"type": "notify",
+		"notify": map[string]any{
+			"method": "ui.custom.input",
+			"args":   map[string]any{"key": key, "data": "\r"},
+		},
+	})
+	h.waitEvent("the user-submitted tool_call response", func() bool { return h.sawResponse("req-inline-user") })
+
+	if closeErr := h.closeErrors[key]; closeErr != "" {
+		t.Fatalf("user submit emitted close error %q, want clean result close", closeErr)
+	}
+	details := toolResultDetails(t, h.response("req-inline-user"))
+	if cancelled, _ := details["cancelled"].(bool); cancelled {
+		t.Fatalf("user-submitted result cancelled: %v", details)
+	}
+	answers, _ := details["answers"].([]any)
+	if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+		t.Fatalf("user-submitted answers = %v, want A", details)
 	}
 }

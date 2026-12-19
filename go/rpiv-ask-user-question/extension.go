@@ -539,9 +539,14 @@ func mountQuestionnaire(
 
 	// Hand over the mounted dialog's closer: an answer that arrives from outside
 	// while the dialog is open closes it at once, so the tool returns the external
-	// answer instead of waiting for a keystroke. The overlay closes through its
-	// handle — the only cross-process close path PiG offers.
+	// answer instead of waiting for a keystroke. Overlays close through their
+	// OverlayHandle; inline mounts have no handle in PiG SDK and close via
+	// questionnaire.CloseExternally() waking the SDK render loop.
 	open.Attach(func(*QuestionnaireResult) {
+		if !presentation.Overlay {
+			questionnaire.CloseExternally()
+			return
+		}
 		mu.Lock()
 		handle := handled
 		mu.Unlock()
@@ -583,22 +588,23 @@ func mountQuestionnaire(
 	}
 	// The inline branch leaves options.Overlay at its zero value: RemoteOverlayOptions
 	// marshals `overlay` with omitempty, so the host gets no overlay key and mounts the
-	// component in the editor slot — PiG's reading of the TS `{ overlay: false }`, and
-	// the branch where no handle exists to hide (sdk.Context.runRemoteComponent only
-	// publishes a handle when the wire carries overlay: true).
+	// component in the editor slot — PiG's reading of the TS `{ overlay: false }`.
+	// Because sdk.Context.runRemoteComponent publishes no OverlayHandle for inline
+	// mounts, external answers dismiss it via questionnaire.CloseExternally() above.
 
 	value, err := ctx.Custom(questionnaire, options)
+	// First answer wins: an inbound answer accepted while the dialog was open took
+	// the questionnaire, so the dialog's own result — or the sentinel close error
+	// used to dismiss an inline mount — is superseded by the settled answer
+	// (mirrors the TS Promise.race over the mount and open.answeredEarly).
+	if settled := open.Settled(); settled != nil {
+		return settled, false
+	}
 	if err != nil {
 		// A failed custom call is "the host cannot render", never a decline.
 		return nil, false
 	}
 	result := resultFromCustom(value)
-	// First answer wins: an inbound answer accepted while the user was typing took
-	// the questionnaire, so the dialog's own result is refused (mirrors the TS
-	// Promise.race over the mount and open.answeredEarly).
-	if settled := open.Settled(); settled != nil {
-		return settled, false
-	}
 	if result == nil {
 		if answered := lateAnswer(open); answered != nil {
 			return answered, true

@@ -82,10 +82,11 @@ type QuestionnaireSession struct {
 
 	inputEditorOpen bool
 	// done is the settle path; it fires at most once.
-	done       func(QuestionnaireResult)
-	finished   bool
-	pending    *QuestionnaireResult
-	invalidate func()
+	done             func(QuestionnaireResult)
+	finished         bool
+	externallyClosed bool
+	pending          *QuestionnaireResult
+	invalidate       func()
 }
 
 // NewQuestionnaireSession assembles the session: tabs, dialog, adapter, and the
@@ -219,8 +220,28 @@ func NewQuestionnaireSession(config QuestionnaireSessionConfig) *QuestionnaireSe
 // SetInvalidate implements sdk.RemoteComponentInvalidator.
 func (s *QuestionnaireSession) SetInvalidate(fn func()) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.invalidate = fn
+	closed := s.externallyClosed
+	s.mu.Unlock()
+	if closed && fn != nil {
+		fn()
+	}
+}
+
+// CloseExternally marks a mounted inline session as settled by an external
+// rpiv:ask-user:answer event and wakes the SDK's render loop so it emits
+// ui.custom.close without waiting for a user keystroke. It is a no-op when
+// the session already finished through user input.
+func (s *QuestionnaireSession) CloseExternally() {
+	s.mu.Lock()
+	if s.finished || s.externallyClosed {
+		s.mu.Unlock()
+		return
+	}
+	s.finished = true
+	s.externallyClosed = true
+	s.mu.Unlock()
+	s.RequestRender()
 }
 
 // RequestRender asks the host to repaint. Before the SDK installs the callback
@@ -255,6 +276,14 @@ func (s *QuestionnaireSession) Render(width int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.externallyClosed {
+		// Inline ui.custom mounts have no OverlayHandle in PiG SDK; panicking
+		// inside Render is recovered by sdk.(*remoteOverlay).render and sent
+		// as ui.custom.close, dismissing the inline dialog without waiting for
+		// a keystroke. mountQuestionnaire checks open.Settled() first and
+		// returns the accepted external answer.
+		panic("questionnaire settled externally")
+	}
 	if s.state.Collapsed {
 		// One dim row, exactly like the TS buildCollapsedRender: inline it sits in the
 		// editor slot, and for the overlay a single row shrinks the bottom-anchored
@@ -272,6 +301,10 @@ func (s *QuestionnaireSession) Render(width int) []string {
 // HandleInput implements sdk.RemoteComponent.
 func (s *QuestionnaireSession) HandleInput(data string) (sdk.RemoteComponentResult, error) {
 	s.mu.Lock()
+	if s.externallyClosed {
+		s.mu.Unlock()
+		return sdk.RemoteComponentResult{Done: true}, nil
+	}
 	if s.inputEditorOpen {
 		s.mu.Unlock()
 		return sdk.RemoteComponentResult{}, nil
