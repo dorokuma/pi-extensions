@@ -815,8 +815,8 @@ func TestExtensionLifecycle(t *testing.T) {
 
 // TestVersionPinned guards the declared version constant.
 func TestVersionPinned(t *testing.T) {
-	if Version != "0.1.2" {
-		t.Fatalf("Version = %q, want 0.1.2", Version)
+	if Version != "0.1.3" {
+		t.Fatalf("Version = %q, want 0.1.3", Version)
 	}
 }
 
@@ -2166,6 +2166,46 @@ func TestAdjacentBareEmailCarryNotFlushedEarly(t *testing.T) {
 			}
 			if !strings.Contains(out, "\x1b[") {
 				t.Fatalf("decoration was disabled: %q -> %q", c.in, out)
+			}
+		})
+	}
+}
+
+// TestBoldBareEmailCloseBeforeAtTail guards against moveCloseBehindMarker
+// placing the bold close escape right before an '@domain' tail (e.g.
+// "**a@b.c**@d.e" -> "**a@b.c\x1b[...m**\x1b[39m@d.e"), which the host's
+// markedInlineURL glues into a fake mailto ("mailto:39m@d.e"). Covers "**",
+// "__", trailing prose, chained '@domain' tails, and chains into another bare
+// email span.
+func TestBoldBareEmailCloseBeforeAtTail(t *testing.T) {
+	p := CreatePalette(themePair(t, "\x1b[90m"))
+	_, close := splitColorize(p.Bold)
+	cases := []struct {
+		in         string
+		contiguous string
+		tail       string
+	}{
+		{in: "**a@b.c**@d.e", contiguous: "**@d.e", tail: "**@d.e" + close},
+		{in: "__a@b.c__@d.e", contiguous: "__a@b.c__@d.e", tail: "__a@b.c__@d.e"},
+		{in: "__foo a@b.c__@d", contiguous: "__@d", tail: "__@d" + close},
+		{in: "**a@b.c**@d.e done", contiguous: "**@d.e", tail: "**@d.e" + close + " done"},
+		{in: "**a@b.c**@d.e@f.g", contiguous: "**@d.e@f.g", tail: "**@d.e@f.g" + close},
+		{in: "**a@b.c**@d.e-f@g.h", contiguous: "**@d.e-f@g.h", tail: "**@d.e-f@g.h" + close},
+		{in: "__a@b.c__@d.e-f@g.h", contiguous: "__a@b.c__@d.e-f@g.h", tail: "__a@b.c__@d.e-f@g.h"},
+		{in: "**a@b.c**@d@e.f", contiguous: "**@d@e.f", tail: "**@d@e.f" + close},
+		{in: "**a@b.c**@d.e@f@g.h", contiguous: "**@d.e@f@g.h", tail: "**@d.e@f@g.h" + close},
+	}
+	for _, c := range cases {
+		t.Run(c.in, func(t *testing.T) {
+			out := Decorate(c.in, p)
+			if strings.Contains(out, close+"@") {
+				t.Fatalf("bold close sits right before '@': %q", out)
+			}
+			if !strings.Contains(out, c.contiguous) {
+				t.Fatalf("escape splits %q: %q", c.contiguous, out)
+			}
+			if c.tail != "" && !strings.HasSuffix(out, c.tail) {
+				t.Fatalf("got %q, want suffix %q", out, c.tail)
 			}
 		})
 	}
