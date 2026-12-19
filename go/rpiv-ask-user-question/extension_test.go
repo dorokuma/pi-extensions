@@ -808,6 +808,7 @@ type wireHost struct {
 	// until the matching ui.custom.close notify arrives, keyed by component
 	// key.
 	pendingCustom       map[string]string
+	seenCustom          map[string]bool
 	propagateCloseError bool
 
 	// Observed state, owned by the test goroutine (written only while draining
@@ -818,6 +819,7 @@ type wireHost struct {
 	mountedKeys     []string
 	mountedOverlays map[string]bool
 	closeErrors     map[string]string
+	earlyCloseKeys  []string
 }
 
 // wireEvent is one classified frame the pump produced. Only the test
@@ -841,8 +843,9 @@ type wireEvent struct {
 	msg   map[string]any // the whole response frame
 
 	// notify frames (ui.custom.close):
-	closeKey string
-	closeErr string
+	closeKey   string
+	closeErr   string
+	earlyClose bool
 }
 
 // wireEmit is one events.emit call the extension made.
@@ -886,6 +889,7 @@ func startWireHost(t *testing.T, forceOverlay, propagateCloseError bool) *wireHo
 		events:              make(chan wireEvent, 256),
 		responses:           map[string]map[string]any{},
 		pendingCustom:       map[string]string{},
+		seenCustom:          map[string]bool{},
 		propagateCloseError: propagateCloseError,
 		mountedOverlays:     map[string]bool{},
 		closeErrors:         map[string]string{},
@@ -981,6 +985,7 @@ func (h *wireHost) pump() {
 				// call_result goes out when the matching ui.custom.close
 				// notify arrives below. That is what keeps the dialog mounted
 				// while an external answer settles it.
+				h.seenCustom[ev.key] = true
 				h.pendingCustom[ev.key] = ev.callID
 			case "ui.custom.control":
 				// hide disposes the component: the host ends its ui.custom
@@ -1020,10 +1025,13 @@ func (h *wireHost) pump() {
 		case "notify":
 			n, _ := msg["notify"].(map[string]any)
 			ev := wireEvent{kind: "notify", method: stringArg(n, "method")}
-			if stringArg(n, "method") == "ui.custom.close" {
+			if ev.method == "ui.custom.close" {
 				args, _ := n["args"].(map[string]any)
 				ev.closeKey = stringArg(args, "key")
 				ev.closeErr = stringArg(args, "error")
+				if ev.closeKey != "" && !h.seenCustom[ev.closeKey] {
+					ev.earlyClose = true
+				}
 				// The component closed: end the pending ui.custom call as the
 				// host does. When propagateCloseError is set, echo an error
 				// close back on call_result.error just like a real host.
@@ -1047,10 +1055,10 @@ func (h *wireHost) pump() {
 						})
 					}
 				}
-			}
-			select {
-			case h.events <- ev:
-			default:
+				select {
+				case h.events <- ev:
+				default:
+				}
 			}
 		default:
 			select {
@@ -1112,6 +1120,9 @@ func (h *wireHost) drain(ev wireEvent) {
 	case "notify":
 		if ev.method == "ui.custom.close" && ev.closeKey != "" {
 			h.closeErrors[ev.closeKey] = ev.closeErr
+			if ev.earlyClose {
+				h.earlyCloseKeys = append(h.earlyCloseKeys, ev.closeKey)
+			}
 		}
 	case "response":
 		h.responses[ev.reqID] = ev.msg
@@ -1641,6 +1652,90 @@ func TestQuestionnaireSessionCloseExternallyBeforeAndAfterRender(t *testing.T) {
 		}
 		assertRenderPanics(t, session)
 	})
+
+	t.Run("RequireSyncMountRender blocks background pre-mount Render from setting rendered or panicking", func(t *testing.T) {
+		renderInBackground := func(s *QuestionnaireSession) (lines []string, recovered any) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() { recovered = recover() }()
+				lines = s.Render(80)
+			}()
+			<-done
+			return lines, recovered
+		}
+
+		// Real RequireSyncMountRender (stack check for mountQuestionnaire):
+		// background goroutine renders before and after CloseExternally must
+		// neither mark rendered nor panic.
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		session.RequireSyncMountRender()
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+
+		lines, recovered := renderInBackground(session)
+		if recovered != nil {
+			t.Fatalf("pre-close background Render panicked: %#v", recovered)
+		}
+		if len(lines) == 0 {
+			t.Fatal("pre-close background Render returned no lines")
+		}
+
+		session.CloseExternally()
+		if invalidates != 0 {
+			t.Fatalf("CloseExternally invoked invalidate %d times after background-only Render, want 0", invalidates)
+		}
+
+		lines, recovered = renderInBackground(session)
+		if recovered != nil {
+			t.Fatalf("post-close background Render panicked before sync mount Render: %#v", recovered)
+		}
+		if len(lines) != 0 {
+			t.Fatalf("post-close background Render returned %d lines, want 0", len(lines))
+		}
+
+		// Sync-mount transition: once the synchronous mount Render runs,
+		// pre-mount CloseExternally panics immediately.
+		inSyncMount := false
+		gated := NewQuestionnaireSession(sessionConfig(singleParams()))
+		gated.requireSyncMountRender(func() bool { return inSyncMount })
+		gatedInvalidates := 0
+		gated.SetInvalidate(func() { gatedInvalidates++ })
+
+		if _, rec := renderInBackground(gated); rec != nil {
+			t.Fatalf("gated pre-close background Render panicked: %#v", rec)
+		}
+		gated.CloseExternally()
+		if gatedInvalidates != 0 {
+			t.Fatalf("gated CloseExternally invoked invalidate %d times before sync mount Render, want 0", gatedInvalidates)
+		}
+		if lines, rec := renderInBackground(gated); rec != nil || len(lines) != 0 {
+			t.Fatalf("gated post-close background Render = (%d lines, panic=%#v), want (0, nil)", len(lines), rec)
+		}
+		inSyncMount = true
+		assertRenderPanics(t, gated)
+
+		// After a normal initial sync-mount Render, rendered=true stays latched:
+		// CloseExternally wakes invalidate once and subsequent background Renders
+		// panic immediately without requiring the mount call stack.
+		inSyncMount = true
+		postMount := NewQuestionnaireSession(sessionConfig(singleParams()))
+		postMount.requireSyncMountRender(func() bool { return inSyncMount })
+		postInvalidates := 0
+		postMount.SetInvalidate(func() { postInvalidates++ })
+
+		if lines := postMount.Render(80); len(lines) == 0 {
+			t.Fatal("initial sync mount Render returned no lines")
+		}
+		inSyncMount = false
+		postMount.CloseExternally()
+		if postInvalidates != 1 {
+			t.Fatalf("CloseExternally invoked invalidate %d times after sync mount Render, want 1", postInvalidates)
+		}
+		if _, rec := renderInBackground(postMount); rec != errQuestionnaireExternallyClosed {
+			t.Fatalf("post-mount background Render panic = %#v, want %q", rec, errQuestionnaireExternallyClosed)
+		}
+	})
 }
 
 // TestWireInlineConcurrentPreMountAnswer races rpiv:ask-user:answer dispatches
@@ -1690,4 +1785,90 @@ func TestWireInlineConcurrentPreMountAnswer(t *testing.T) {
 			t.Fatalf("round %d: answers = %v, want A", i, details)
 		}
 	}
+}
+
+// TestWireInlineConcurrentPreMountAnswerWithWidthStorm hammers the extension
+// connection with alternating width_change notify frames (80 <-> 96) while
+// racing inline tool_call mounts against rpiv:ask-user:answer dispatches across
+// 50 rounds. Without sync-mount call-stack gating on Render, a width_change
+// arriving between overlay.start and beginHostCall("ui.custom") wakes the
+// background render goroutine, prematurely sets rendered=true / panics on
+// externallyClosed, and emits ui.custom.close before ui.custom is on the wire,
+// deadlocking waitCall.
+func TestWireInlineConcurrentPreMountAnswerWithWidthStorm(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	stopStorm := make(chan struct{})
+	var stormWG sync.WaitGroup
+	stormWG.Add(1)
+	go func() {
+		defer stormWG.Done()
+		widths := [2]int{80, 96}
+		for idx := 0; ; idx++ {
+			select {
+			case <-stopStorm:
+				return
+			default:
+			}
+			h.writeRaw(map[string]any{
+				"type": "notify",
+				"notify": map[string]any{
+					"method": "width_change",
+					"args":   map[string]any{"width": widths[idx&1]},
+				},
+			})
+		}
+	}()
+	defer func() {
+		close(stopStorm)
+		stormWG.Wait()
+	}()
+
+	const rounds = 50
+	for i := 0; i < rounds; i++ {
+		reqID := fmt.Sprintf("req-storm-%d", i)
+		callID := fmt.Sprintf("call-storm-%d", i)
+
+		h.sendToolCall(reqID, callID, oneQuestionArgs("Storm inline?"))
+
+		for attempt := 0; ; attempt++ {
+			dispatchID := fmt.Sprintf("%s-disp-%d", reqID, attempt)
+			h.sendAnswerDispatch(dispatchID, answerPayload(callID, dispatchID, 0))
+			h.waitEvent("verdict for "+dispatchID, func() bool {
+				return h.emitFor(dispatchID) != nil
+			})
+			emit := h.emitFor(dispatchID)
+			if ok, _ := emit.json["ok"].(bool); ok {
+				break
+			}
+			if attempt >= 50 {
+				t.Fatalf("round %d: answer was never accepted, last verdict = %v", i, emit.json)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		h.waitEvent("tool_call response for "+reqID, func() bool {
+			return h.sawResponse(reqID)
+		})
+		details := toolResultDetails(t, h.response(reqID))
+		if cancelled, _ := details["cancelled"].(bool); cancelled {
+			t.Fatalf("round %d: tool result cancelled: %v", i, details)
+		}
+		answers, _ := details["answers"].([]any)
+		if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+			t.Fatalf("round %d: answers = %v, want A", i, details)
+		}
+	}
+
+	if len(h.earlyCloseKeys) != 0 {
+		t.Fatalf("observed close-before-call frames for keys: %v", h.earlyCloseKeys)
+	}
+
+	// Inline slot must not leak after the storm.
+	release := claimInlineSlot()
+	if release == nil {
+		t.Fatal("inline slot leaked after width_change storm")
+	}
+	release()
 }

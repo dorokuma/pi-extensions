@@ -13,6 +13,8 @@ package rpivaskuserquestion
 // ctx.ui.custom; here the session IS that component.
 
 import (
+	"runtime"
+	"strings"
 	"sync"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
@@ -86,6 +88,8 @@ type QuestionnaireSession struct {
 	finished         bool
 	externallyClosed bool
 	rendered         bool
+	requireSyncMount bool
+	isSyncMountCall  func() bool
 	pending          *QuestionnaireResult
 	invalidate       func()
 }
@@ -276,6 +280,46 @@ func (s *QuestionnaireSession) RequestRender() {
 	}
 }
 
+// RequireSyncMountRender gates the initial rendered transition and pre-mount
+// external-close panic on the synchronous mountQuestionnaire call stack.
+//
+// In PiG SDK, runRemoteComponent calls overlay.start (launching a background
+// render goroutine) before beginHostCall("ui.custom"), and then calls
+// overlay.render synchronously on the mountQuestionnaire goroutine right after
+// ui.custom is written to the wire. If a host width_change notification triggers
+// the background render goroutine before beginHostCall("ui.custom") finishes,
+// allowing that render to set rendered=true or panic-close would emit
+// ui.custom.close ahead of ui.custom and deadlock waitCall.
+func (s *QuestionnaireSession) RequireSyncMountRender() {
+	s.requireSyncMountRender(calledFromMountQuestionnaire)
+}
+
+func (s *QuestionnaireSession) requireSyncMountRender(isSyncMount func() bool) {
+	s.mu.Lock()
+	s.requireSyncMount = true
+	s.isSyncMountCall = isSyncMount
+	s.mu.Unlock()
+}
+
+// calledFromMountQuestionnaire reports whether the current goroutine's call
+// stack includes mountQuestionnaire, distinguishing the SDK's initial
+// post-beginHostCall synchronous overlay.render from background renders driven
+// by width_change or invalidation.
+func calledFromMountQuestionnaire() bool {
+	var pcs [32]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".mountQuestionnaire") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
 // Dispose implements sdk.RemoteComponentDisposer.
 func (s *QuestionnaireSession) Dispose() {}
 
@@ -289,7 +333,24 @@ func (s *QuestionnaireSession) Render(width int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.rendered = true
+	if !s.rendered {
+		if s.requireSyncMount {
+			check := s.isSyncMountCall
+			if check == nil {
+				check = calledFromMountQuestionnaire
+			}
+			if !check() {
+				// Background render (e.g. host width_change arriving between
+				// overlay.start and beginHostCall("ui.custom")): leave rendered
+				// false and never panic-close before ui.custom is on the wire.
+				if s.externallyClosed {
+					return []string{}
+				}
+				return s.renderLocked(width)
+			}
+		}
+		s.rendered = true
+	}
 	if s.externallyClosed {
 		// Inline ui.custom mounts have no OverlayHandle in PiG SDK; panicking
 		// inside Render is recovered by sdk.(*remoteOverlay).render and sent
@@ -298,6 +359,10 @@ func (s *QuestionnaireSession) Render(width int) []string {
 		// returns the accepted external answer.
 		panic(errQuestionnaireExternallyClosed)
 	}
+	return s.renderLocked(width)
+}
+
+func (s *QuestionnaireSession) renderLocked(width int) []string {
 	if s.state.Collapsed {
 		// One dim row, exactly like the TS buildCollapsedRender: inline it sits in the
 		// editor slot, and for the overlay a single row shrinks the bottom-anchored

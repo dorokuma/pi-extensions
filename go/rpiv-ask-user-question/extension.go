@@ -531,6 +531,7 @@ func mountQuestionnaire(
 			return editWithHostEditor(ctx, value, requestRepaint)
 		},
 	})
+	questionnaire.RequireSyncMountRender()
 	// Published under the same mutex the getters read through: a keystroke can land
 	// on the SDK's input loop while this goroutine is still mounting.
 	mu.Lock()
