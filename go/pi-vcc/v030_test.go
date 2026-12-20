@@ -444,7 +444,7 @@ func TestAfterCompact_PacksFourSectionsWithinBudgetAndRepairsParams(t *testing.T
 		t.Fatalf("vcc_recall after_compact failed: %#v", result["error"])
 	}
 	out := responseText(result)
-	if len(out) > AfterCompactMaxBytes || len(out) >= 8*1024 {
+	if len(out) > AfterCompactMaxBytes || len(out) >= 11*1024 {
 		t.Fatalf("the recovery pack is %d bytes, want <= %d", len(out), AfterCompactMaxBytes)
 	}
 	for _, check := range []struct {
@@ -506,7 +506,7 @@ func TestAfterCompact_PacksFourSectionsWithinBudgetAndRepairsParams(t *testing.T
 		t.Fatalf("the command did not run after_compact:\n%s", content)
 	}
 
-	// An oversized session still stays inside the 7.5 KB hard ceiling.
+	// An oversized session still stays inside the 10 KB hard ceiling.
 	lines := []string{v030Line(t, v030SessionMessage("b0", "", "user",
 		"<USER_REQUEST>\n"+strings.Repeat("task line with lots of words ", 800)+"\n</USER_REQUEST>"))}
 	parent := "b0"
@@ -704,5 +704,91 @@ func TestPostCompactReminder_InjectsOnceInEventContextAndClearsOnRecall(t *testi
 	}
 	if state.isRecallPending() {
 		t.Fatal("a session switch did not clear the watermark")
+	}
+}
+
+// ── 6. v0.3.1 task budget ───────────────────────────────────────────────────
+
+// v031ConstraintFixture is a first user message shaped like a real dispatch
+// task book: boilerplate preamble, one injected PROJECT CONSTRAINTS block, and
+// the actual task body with its completion criteria.
+const v031Boilerplate = "多份约束冲突时，以更深层（更靠近工作目录）为准"
+
+const v031ConstraintFixture = "多份约束冲突时，以更深层（更靠近工作目录）为准\n\n" +
+	"==== PROJECT CONSTRAINTS (source: /path/to/AGENTS.md, distilled, sha256前8位: aa3712b1) ====\n" +
+	"- 禁改 /root/.pig/agent/\n- 唯一门禁：make check\n" +
+	"==== END PROJECT CONSTRAINTS ====\n\n" +
+	"任务说明：在 worktree 分支上实现 go/pi-vcc v0.3.1 预算调整。\n" +
+	"完成标准：测试全绿并交付报告。"
+
+func TestV031_CollapsesProjectConstraintsInOriginalTaskAndAfterCompact(t *testing.T) {
+	// ExtractOriginalTask folds the block into a one-line reference.
+	blocks := FilterNoise(Normalize([]map[string]any{{"role": "user", "content": v031ConstraintFixture}}, nil))
+	items := ExtractOriginalTask(blocks)
+	if len(items) == 0 {
+		t.Fatal("ExtractOriginalTask dropped the constrained task book")
+	}
+	joined := strings.Join(items, "\n")
+	if !strings.Contains(joined, "[project constraints: /path/to/AGENTS.md]") {
+		t.Fatalf("the constraints block was not folded:\n%s", joined)
+	}
+	if strings.Contains(joined, v031Boilerplate) || strings.Contains(joined, "sha256前8位") {
+		t.Fatalf("the boilerplate or block body survived:\n%s", joined)
+	}
+	if !strings.Contains(joined, "完成标准：测试全绿并交付报告。") {
+		t.Fatalf("the completion criteria were lost:\n%s", joined)
+	}
+
+	// The after_compact recovery pack folds the same block through the same path.
+	lines := []string{
+		v030Line(t, v030SessionMessage("c0", "", "user", v031ConstraintFixture)),
+		v030Line(t, map[string]any{
+			"type": "compaction", "id": "c1", "parentId": "c0", "firstKeptEntryId": "c0",
+			"summary": "[Files And Changes]\n- Modified: aftercompact.go",
+			"details": map[string]any{"compactor": "pi-vcc", "version": 2},
+		}),
+		v030Line(t, v030SessionMessage("c2", "c1", "user", "post compact follow up please")),
+	}
+	sessionFile, entries := writeSessionFile(t, lines...)
+	view := OpenRecallView(sessionFile, ScopeAll, fakeManager{branch: entries})
+	out := RunRecall(RecallRequest{Action: RecallAction{Kind: ActionAfterCompact}}, view, recallHints)
+	if !strings.Contains(out, "[project constraints: /path/to/AGENTS.md]") {
+		t.Fatalf("after_compact did not fold the constraints block:\n%s", out)
+	}
+	if strings.Contains(out, v031Boilerplate) || strings.Contains(out, "sha256前8位") {
+		t.Fatalf("after_compact kept the boilerplate or block body:\n%s", out)
+	}
+	if !strings.Contains(out, "完成标准：测试全绿并交付报告。") {
+		t.Fatalf("after_compact lost the completion criteria:\n%s", out)
+	}
+}
+
+func TestV031_AfterCompactKeeps48KBTaskWholeWithin10KCap(t *testing.T) {
+	if AfterCompactMaxBytes != 10*1024 || AfterCompactTaskMaxBytes != 5700 {
+		t.Fatalf("budget constants regressed: max=%d task=%d", AfterCompactMaxBytes, AfterCompactTaskMaxBytes)
+	}
+	body := strings.TrimSuffix(strings.Repeat("line of the task book with enough words to matter ", 100), " ") // ~4.8 KB
+	if len(body) < 4700 || len(body) > 5000 {
+		t.Fatalf("fixture task is %d bytes, want ~4.8 KB", len(body))
+	}
+	lines := []string{
+		v030Line(t, v030SessionMessage("t0", "", "user", body)),
+		v030Line(t, map[string]any{
+			"type": "compaction", "id": "t1", "parentId": "t0", "firstKeptEntryId": "t0",
+			"summary": "[Files And Changes]\n- Modified: aftercompact.go",
+			"details": map[string]any{"compactor": "pi-vcc", "version": 2},
+		}),
+	}
+	sessionFile, entries := writeSessionFile(t, lines...)
+	view := OpenRecallView(sessionFile, ScopeAll, fakeManager{branch: entries})
+	out := RunRecall(RecallRequest{Action: RecallAction{Kind: ActionAfterCompact}}, view, recallHints)
+	if strings.Contains(out, "[clipped at") {
+		t.Fatalf("a 4.8 KB task book was clipped:\n%s", out)
+	}
+	if !strings.Contains(out, body) {
+		t.Fatalf("the full 4.8 KB task body is not in the pack:\n%s", out)
+	}
+	if len(out) > AfterCompactMaxBytes {
+		t.Fatalf("the pack is %d bytes, over the %d hard cap", len(out), AfterCompactMaxBytes)
 	}
 }

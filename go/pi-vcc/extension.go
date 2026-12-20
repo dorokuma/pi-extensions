@@ -119,7 +119,7 @@ func RecallToolSchema() sdk.Schema {
 			},
 			"after_compact": map[string]any{
 				"type":        "boolean",
-				"description": "true = one-shot post-compaction recovery pack (original task, recent user turns, touched files, failed commands), capped at 7.5 KB. Runs alone; follow the 3-step recall protocol.",
+				"description": "true = one-shot post-compaction recovery pack (original task, recent user turns, touched files, failed commands), capped at 10 KB. Runs alone; follow the 3-step recall protocol.",
 			},
 		},
 	}

@@ -27,6 +27,43 @@ const (
 // the user's task prompt. <USER_REQUEST>, <task>, <context>, etc. are allowed.
 var toolInjectedTagRe = mustCompile(`^<(?:peer_message|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr)\b`)
 
+// projectConstraintsRe matches one injected ==== PROJECT CONSTRAINTS (...) ====
+// block, header line through the END marker. Multiple blocks each match once.
+var projectConstraintsRe = mustCompile(`(?m)^==== PROJECT CONSTRAINTS \(([^)\n]*)\) ====\r?\n[\s\S]*?^==== END PROJECT CONSTRAINTS ====[ \t]*$`)
+
+// projectConstraintsBoilerplate is the standalone preamble line dispatch-agent
+// prepends to a constraint bundle; it is dropped together with the blocks it
+// introduces.
+const projectConstraintsBoilerplate = "多份约束冲突时，以更深层（更靠近工作目录）为准"
+
+// collapseProjectConstraints folds injected PROJECT CONSTRAINTS blocks into a
+// one-line reference — `[project constraints: <path>]` when the header names a
+// `source: <path>` (ended by "," or the closing paren), otherwise
+// `[project constraints omitted]` — and strips the boilerplate preamble line.
+// Text without a match is returned untouched, so budgets go to the task body.
+func collapseProjectConstraints(text string) string {
+	out := projectConstraintsRe.ReplaceAllStringFunc(text, func(block string) string {
+		header := projectConstraintsRe.FindStringSubmatch(block)[1]
+		if source, ok := strings.CutPrefix(strings.TrimSpace(header), "source:"); ok {
+			path, _, _ := strings.Cut(source, ",")
+			return "[project constraints: " + strings.TrimSpace(path) + "]"
+		}
+		return "[project constraints omitted]"
+	})
+	if out == text {
+		return text
+	}
+	lines := jsSplitLines(out)
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) == projectConstraintsBoilerplate {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 // userMessageWordCount is user-messages.ts wordCount(): the number of
 // `new Intl.Segmenter(undefined, { granularity: "word" })` segments that contain
 // a letter or a digit. TS leaves the locale to the runtime; on this host that
@@ -180,6 +217,7 @@ func ExtractOriginalTask(blocks []NormalizedBlock) []string {
 			continue
 		}
 		rest, skills := replaceSkillBlocks(block.Text, func(string) string { return " " })
+		rest = collapseProjectConstraints(rest)
 		trimmed := jsTrimSpace(rest)
 		if trimmed == "" {
 			continue
