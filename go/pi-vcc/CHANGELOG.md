@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-20
+
+针对近 3 天生产统计的两项明确痛点：14/14 次 `[Original Task]` 被注入的 `PROJECT CONSTRAINTS` 区块挤占截断；12/12 次 `after_compact` 首条任务在 3200 B 截断，导致约 50% 会话紧接着补调 `expand:[1]`。
+
+### Changed
+
+- **折叠 `PROJECT CONSTRAINTS` 区块**：新增 `collapseProjectConstraints`，在 `ExtractOriginalTask`（`replaceSkillBlocks` 后）与 `afterCompactUserText`（`cleanUserText` 后）将注入的 `==== PROJECT CONSTRAINTS (...) ==== ... ==== END PROJECT CONSTRAINTS ====` 区块（支持多个）折叠为 `[project constraints: <path>]`（括弧内含 `source: <path>`，以 `,` 或 `)` 结束）或 `[project constraints omitted]`，并一并剥离独立样板前置行「多份约束冲突时，以更深层（更靠近工作目录）为准」；无匹配时原样返回，`[User Messages]` 节的单行 300 字符逻辑不受影响。把 `[Original Task]`（2400 字符）与 `after_compact` 的黄金预算留给真正的「任务说明 + 完成标准」。
+- **`after_compact` 预算放宽至 10 KB**：`AfterCompactMaxBytes` 7680 → 10240（严格 10 KB UTF-8 硬顶）、`AfterCompactTaskMaxBytes` 3200 → 5700、`afterCompactTaskSectionBudget` 3350 → 5850（5850 + 1500 + 1400 + 1300 = 10050，加 8 B 分隔符 + 108 B 尾行 = 10166 ≤ 10240，结构上永不越界）；`vcc_recall` 工具描述同步更新为 `capped at 10 KB`。
+
 ## [0.3.0] - 2026-12-18
 
 面向 128k 上下文窗口的高频压缩场景：保留永不冲刷的原始任务锚点、按模型上下文窗口自适应尾部切分预算，并为 `vcc_recall` 增加一键精简恢复与 16 KB 护栏。
@@ -73,7 +82,8 @@
 - 上游尚未合并的 PR（`#41`、`#61`、`#62`、`#65`、`#66`）未包含在本版本中。
 - 中文/CJK 短句词数统计采用近似算法，极少数两字短句与 `Intl.Segmenter` 存在分歧；工具参数名按字典序输出。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.0...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.1...HEAD
+[0.3.1]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.0...go/pi-vcc/v0.3.1
 [0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.2.0...go/pi-vcc/v0.3.0
 [0.2.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.1.0...go/pi-vcc/v0.2.0
 [0.1.0]: https://github.com/dorokuma/pi-extensions/releases/tag/go/pi-vcc/v0.1.0

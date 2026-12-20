@@ -13,10 +13,11 @@ import (
 // The whole pack is capped at AfterCompactMaxBytes UTF-8 bytes.
 
 const (
-	// AfterCompactMaxBytes is the hard UTF-8 ceiling for one recovery pack.
-	AfterCompactMaxBytes = 7680
+	// AfterCompactMaxBytes is the hard UTF-8 ceiling for one recovery pack
+	// (v0.3.1: 10 * 1024, strict 10 KB).
+	AfterCompactMaxBytes = 10240
 	// AfterCompactTaskMaxBytes caps the [Original Task] body.
-	AfterCompactTaskMaxBytes = 3200
+	AfterCompactTaskMaxBytes = 5700
 	// AfterCompactRecentUsersKeep is how many pre-compaction user messages show.
 	AfterCompactRecentUsersKeep = 5
 	// AfterCompactUserMsgMaxBytes caps one recent user message line.
@@ -36,7 +37,7 @@ const (
 // Section byte budgets that sum (with separators and the tail line) under
 // AfterCompactMaxBytes, so the pack is bounded by construction.
 const (
-	afterCompactTaskSectionBudget    = 3350
+	afterCompactTaskSectionBudget    = 5850
 	afterCompactRecentSectionBudget  = 1500
 	afterCompactTouchedSectionBudget = 1400
 	afterCompactFailedSectionBudget  = 1300
@@ -220,6 +221,7 @@ func afterCompactUserText(raw map[string]any) (string, bool) {
 	text := Sanitize(TextOf(raw["content"]))
 	text, _ = replaceSkillBlocks(text, func(string) string { return " " })
 	text = cleanUserText(text)
+	text = collapseProjectConstraints(text)
 	trimmed := jsTrimSpace(text)
 	if trimmed == "" || isNoiseUserBlock(text) || toolInjectedTagRe.MatchString(trimmed) {
 		return "", false
