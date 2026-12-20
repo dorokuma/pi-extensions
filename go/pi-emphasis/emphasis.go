@@ -2448,7 +2448,7 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 		if d.afterBareURL {
 			out = d.dropCloseBeforeWhitespace(out)
 		} else {
-			out = d.moveCloseBehindMarker(out)
+			out = d.moveCloseBehindMarker(out, moveEscapes)
 		}
 	}
 	d.afterAutolink = false
@@ -2459,19 +2459,7 @@ func (d *lineDecorator) prose(chunk string, moveEscapes bool) {
 		// any '@' continuation the host would glue to the escape tail.
 		i := 0
 		n := len(chunk) - len(strings.TrimLeft(chunk, "-_"))
-		for {
-			tail := bareEmailTailRe.FindString(chunk[n:])
-			if tail == "" {
-				break
-			}
-			n += len(tail)
-		}
-		// An isolated '@' left after the tail scan is the glue to the next
-		// bare email span: ride it verbatim so the carry stays held for that
-		// address instead of flushing onto its left edge.
-		if moveEscapes && chunk[n:] == "@" {
-			n++
-		}
+		n += bareEmailTailLen(chunk[n:], moveEscapes)
 		for n > 0 {
 			switch {
 			case d.open != "" && strings.HasPrefix(out[i:], d.open):
@@ -2523,10 +2511,34 @@ func (d *lineDecorator) dropCloseBeforeWhitespace(out string) string {
 	return out
 }
 
+// bareEmailTailLen returns the byte length of the leading '@domain'
+// continuations (each optionally followed by a '-'/'_' run) in s, plus a
+// trailing isolated '@' when moveEscapes is true (glue to the next bare email
+// span). Escapes must ride past this prefix so the host's markedInlineURL
+// does not glue an escape tail into a fake mailto or flip (?![-_]).
+func bareEmailTailLen(s string, moveEscapes bool) int {
+	n := 0
+	for {
+		tail := bareEmailTailRe.FindString(s[n:])
+		if tail == "" {
+			break
+		}
+		n += len(tail)
+		n += len(s[n:]) - len(strings.TrimLeft(s[n:], "-_"))
+	}
+	if moveEscapes && s[n:] == "@" {
+		n++
+	}
+	return n
+}
+
 // moveCloseBehindMarker reorders a chunk-leading bold close for an email
 // span so the escape does not hug the mailto the chunk follows: `close + **`
-// becomes `** + close`.
-func (d *lineDecorator) moveCloseBehindMarker(out string) string {
+// becomes `** + close`. When an '@domain' tail (or an isolated '@' before the
+// next bare email span) immediately follows the marker, the close rides past
+// that tail too so the host does not glue the escape suffix into a fake
+// mailto (e.g. "mailto:39m@d.e").
+func (d *lineDecorator) moveCloseBehindMarker(out string, moveEscapes bool) string {
 	if d.close == "" {
 		return out
 	}
@@ -2541,7 +2553,9 @@ func (d *lineDecorator) moveCloseBehindMarker(out string) string {
 	rest = rest[len(d.close):]
 	for _, marker := range []string{"**", "__"} {
 		if strings.HasPrefix(rest, marker) {
-			return out[:i] + marker + d.close + rest[len(marker):]
+			after := rest[len(marker):]
+			skip := bareEmailTailLen(after, moveEscapes)
+			return out[:i] + marker + after[:skip] + d.close + after[skip:]
 		}
 	}
 	return out

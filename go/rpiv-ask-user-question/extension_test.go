@@ -3,6 +3,7 @@ package rpivaskuserquestion
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -806,7 +807,9 @@ type wireHost struct {
 	// pendingCustom is owned by the pump alone: ui.custom calls the host holds
 	// until the matching ui.custom.close notify arrives, keyed by component
 	// key.
-	pendingCustom map[string]string
+	pendingCustom       map[string]string
+	seenCustom          map[string]bool
+	propagateCloseError bool
 
 	// Observed state, owned by the test goroutine (written only while draining
 	// events).
@@ -814,6 +817,9 @@ type wireHost struct {
 	verdicts        []wireEmit
 	responses       map[string]map[string]any
 	mountedKeys     []string
+	mountedOverlays map[string]bool
+	closeErrors     map[string]string
+	earlyCloseKeys  []string
 }
 
 // wireEvent is one classified frame the pump produced. Only the test
@@ -837,7 +843,9 @@ type wireEvent struct {
 	msg   map[string]any // the whole response frame
 
 	// notify frames (ui.custom.close):
-	closeKey string
+	closeKey   string
+	closeErr   string
+	earlyClose bool
 }
 
 // wireEmit is one events.emit call the extension made.
@@ -849,30 +857,42 @@ type wireEmit struct {
 }
 
 // newWireHost builds the extension, starts it over a pipe and runs the
-// register→ready handshake.
+// register→ready handshake with the inline slot held so every mount is an
+// overlay.
 func newWireHost(t *testing.T) *wireHost {
+	t.Helper()
+	return startWireHost(t, true, false)
+}
+
+func startWireHost(t *testing.T, forceOverlay, propagateCloseError bool) *wireHost {
 	t.Helper()
 	t.Setenv("PIG_EXT_SOCKET", "")
 	t.Setenv("HOME", t.TempDir())
 
-	// These flows exercise the external-answer path, which closes a mounted
-	// dialog through its OverlayHandle — a path only an overlay presentation
-	// has. Holding the inline slot makes every mount an overlay, the
-	// presentation a second concurrent questionnaire would get in production.
-	release := claimInlineSlot()
-	if release == nil {
-		t.Fatal("the inline slot was already held")
+	if forceOverlay {
+		// These flows exercise the overlay external-answer path, which closes a
+		// mounted dialog through its OverlayHandle. Holding the inline slot makes
+		// every mount an overlay, the presentation a second concurrent
+		// questionnaire would get in production.
+		release := claimInlineSlot()
+		if release == nil {
+			t.Fatal("the inline slot was already held")
+		}
+		t.Cleanup(release)
 	}
-	t.Cleanup(release)
 
 	hostEnd, extEnd := net.Pipe()
 	h := &wireHost{
-		t:             t,
-		conn:          hostEnd,
-		runErr:        make(chan error, 1),
-		events:        make(chan wireEvent, 256),
-		responses:     map[string]map[string]any{},
-		pendingCustom: map[string]string{},
+		t:                   t,
+		conn:                hostEnd,
+		runErr:              make(chan error, 1),
+		events:              make(chan wireEvent, 256),
+		responses:           map[string]map[string]any{},
+		pendingCustom:       map[string]string{},
+		seenCustom:          map[string]bool{},
+		propagateCloseError: propagateCloseError,
+		mountedOverlays:     map[string]bool{},
+		closeErrors:         map[string]string{},
 	}
 	go func() { h.runErr <- Extension().RunWithConn(extEnd) }()
 
@@ -965,6 +985,7 @@ func (h *wireHost) pump() {
 				// call_result goes out when the matching ui.custom.close
 				// notify arrives below. That is what keeps the dialog mounted
 				// while an external answer settles it.
+				h.seenCustom[ev.key] = true
 				h.pendingCustom[ev.key] = ev.callID
 			case "ui.custom.control":
 				// hide disposes the component: the host ends its ui.custom
@@ -1004,23 +1025,40 @@ func (h *wireHost) pump() {
 		case "notify":
 			n, _ := msg["notify"].(map[string]any)
 			ev := wireEvent{kind: "notify", method: stringArg(n, "method")}
-			if stringArg(n, "method") == "ui.custom.close" {
+			if ev.method == "ui.custom.close" {
 				args, _ := n["args"].(map[string]any)
 				ev.closeKey = stringArg(args, "key")
+				ev.closeErr = stringArg(args, "error")
+				if ev.closeKey != "" && !h.seenCustom[ev.closeKey] {
+					ev.earlyClose = true
+				}
 				// The component closed: end the pending ui.custom call as the
-				// host does, with no component result — the answer already
-				// travelled the answer channel.
+				// host does. When propagateCloseError is set, echo an error
+				// close back on call_result.error just like a real host.
 				if callID, ok := h.pendingCustom[ev.closeKey]; ok {
 					delete(h.pendingCustom, ev.closeKey)
-					h.writeRaw(map[string]any{
-						"type": "call_result", "id": callID,
-						"call_result": map[string]any{"result": nil},
-					})
+					if h.propagateCloseError && ev.closeErr != "" {
+						h.writeRaw(map[string]any{
+							"type": "call_result", "id": callID,
+							"call_result": map[string]any{
+								"error": map[string]any{"message": ev.closeErr},
+							},
+						})
+					} else {
+						var res any
+						if val, hasRes := args["result"]; hasRes {
+							res = map[string]any{"ok": true, "result": val}
+						}
+						h.writeRaw(map[string]any{
+							"type": "call_result", "id": callID,
+							"call_result": map[string]any{"result": res},
+						})
+					}
 				}
-			}
-			select {
-			case h.events <- ev:
-			default:
+				select {
+				case h.events <- ev:
+				default:
+				}
 			}
 		default:
 			select {
@@ -1066,15 +1104,25 @@ func (h *wireHost) drain(ev wireEvent) {
 			}
 		case "ui.custom":
 			h.mountedKeys = append(h.mountedKeys, ev.key)
-			// Tell the extension the component mounted, so its OnHandle
-			// callback gets the handle an external answer closes through.
-			h.send(map[string]any{
-				"type": "notify",
-				"notify": map[string]any{
-					"method": "ui.custom.opened",
-					"args":   map[string]any{"key": ev.key, "hidden": false, "focused": true, "visible": true},
-				},
-			})
+			h.mountedOverlays[ev.key] = ev.overlay
+			// Only overlay mounts receive ui.custom.opened / OverlayHandle in
+			// PiG (context.go: args["hasHandle"] is set only when overlay==true).
+			if ev.overlay {
+				h.send(map[string]any{
+					"type": "notify",
+					"notify": map[string]any{
+						"method": "ui.custom.opened",
+						"args":   map[string]any{"key": ev.key, "hidden": false, "focused": true, "visible": true},
+					},
+				})
+			}
+		}
+	case "notify":
+		if ev.method == "ui.custom.close" && ev.closeKey != "" {
+			h.closeErrors[ev.closeKey] = ev.closeErr
+			if ev.earlyClose {
+				h.earlyCloseKeys = append(h.earlyCloseKeys, ev.closeKey)
+			}
 		}
 	case "response":
 		h.responses[ev.reqID] = ev.msg
@@ -1445,4 +1493,382 @@ func TestWireInvalidPayloadEmitsInvalidPayloadVerdict(t *testing.T) {
 	if got := stringArg(emit.json, "code"); got != string(RejectInvalidPayload) {
 		t.Fatalf("non-object verdict = %v, want code %q", emit.json, RejectInvalidPayload)
 	}
+}
+
+// TestWireInlineAnswerClosesFirstQuestionnaireWithoutKeystroke verifies that the
+// first questionnaire — which claims the inline editor slot (overlay: false, no
+// OverlayHandle) — dismisses itself immediately when an external
+// rpiv:ask-user:answer event settles it, without waiting for a user keystroke,
+// even when the host propagates the close error on ui.custom's call_result. It
+// also verifies that the inline slot is released so a subsequent questionnaire
+// claims inline presentation again.
+func TestWireInlineAnswerClosesFirstQuestionnaireWithoutKeystroke(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	h.sendToolCall("req-inline-1", "call-inline-1", oneQuestionArgs("Pick inline?"))
+	h.waitEvent("the first inline ui.custom mount", func() bool { return len(h.mountedKeys) >= 1 })
+	firstKey := h.mountedKeys[0]
+	if h.mountedOverlays[firstKey] {
+		t.Fatalf("first questionnaire mounted as overlay, want inline (overlay=false)")
+	}
+
+	h.sendAnswerDispatch("req-dispatch-inline-1", answerPayload("call-inline-1", "req-inline-a", 0))
+	h.waitEvent("the verdict emit of req-dispatch-inline-1", func() bool {
+		return h.emitFor("req-dispatch-inline-1") != nil
+	})
+	h.waitEvent("the first inline tool_call response", func() bool { return h.sawResponse("req-inline-1") })
+
+	emit := h.emitFor("req-dispatch-inline-1")
+	if ok, _ := emit.json["ok"].(bool); !ok {
+		t.Fatalf("verdict = %v, want ok:true", emit.json)
+	}
+	details := toolResultDetails(t, h.response("req-inline-1"))
+	if cancelled, _ := details["cancelled"].(bool); cancelled {
+		t.Fatalf("inline tool result cancelled: %v", details)
+	}
+	answers, _ := details["answers"].([]any)
+	if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+		t.Fatalf("inline tool answers = %v, want A", details)
+	}
+
+	// Inline slot must have been released on teardown so the next questionnaire
+	// also gets inline presentation.
+	h.sendToolCall("req-inline-2", "call-inline-2", oneQuestionArgs("Pick second inline?"))
+	h.waitEvent("the second inline ui.custom mount", func() bool { return len(h.mountedKeys) >= 2 })
+	secondKey := h.mountedKeys[1]
+	if h.mountedOverlays[secondKey] {
+		t.Fatalf("second questionnaire mounted as overlay, want inline slot released")
+	}
+
+	h.sendAnswerDispatch("req-dispatch-inline-2", answerPayload("call-inline-2", "req-inline-b", 1))
+	h.waitEvent("the second inline tool_call response", func() bool { return h.sawResponse("req-inline-2") })
+	details2 := toolResultDetails(t, h.response("req-inline-2"))
+	answers2, _ := details2["answers"].([]any)
+	if len(answers2) != 1 || stringArg(answers2[0].(map[string]any), "answer") != "B" {
+		t.Fatalf("second inline tool answers = %v, want B", details2)
+	}
+}
+
+// TestWireInlineUserSubmitDoesNotTriggerExternalClose verifies that a normal
+// user keystroke submission on an inline questionnaire closes cleanly with a
+// result and no close error (CloseExternally stays a no-op when the user won).
+func TestWireInlineUserSubmitDoesNotTriggerExternalClose(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	h.sendToolCall("req-inline-user", "call-inline-user", oneQuestionArgs("Pick by enter?"))
+	h.waitEvent("the inline ui.custom mount", func() bool { return len(h.mountedKeys) >= 1 })
+	key := h.mountedKeys[0]
+	if h.mountedOverlays[key] {
+		t.Fatalf("questionnaire mounted as overlay, want inline")
+	}
+
+	// Simulate user pressing Enter to pick the first option.
+	h.send(map[string]any{
+		"type": "notify",
+		"notify": map[string]any{
+			"method": "ui.custom.input",
+			"args":   map[string]any{"key": key, "data": "\r"},
+		},
+	})
+	h.waitEvent("the user-submitted tool_call response", func() bool { return h.sawResponse("req-inline-user") })
+
+	if closeErr := h.closeErrors[key]; closeErr != "" {
+		t.Fatalf("user submit emitted close error %q, want clean result close", closeErr)
+	}
+	details := toolResultDetails(t, h.response("req-inline-user"))
+	if cancelled, _ := details["cancelled"].(bool); cancelled {
+		t.Fatalf("user-submitted result cancelled: %v", details)
+	}
+	answers, _ := details["answers"].([]any)
+	if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+		t.Fatalf("user-submitted answers = %v, want A", details)
+	}
+}
+
+// TestQuestionnaireSessionCloseExternallyBeforeAndAfterRender verifies that
+// CloseExternally never wakes the SDK invalidate callback before the first
+// synchronous Render has run (otherwise ui.custom.close can race ahead of the
+// ui.custom request frame and deadlock waitCall), while the first Render still
+// panics to close the mount and post-render CloseExternally still wakes
+// invalidate.
+func TestQuestionnaireSessionCloseExternallyBeforeAndAfterRender(t *testing.T) {
+	assertRenderPanics := func(t *testing.T, s *QuestionnaireSession) {
+		t.Helper()
+		var recovered any
+		func() {
+			defer func() { recovered = recover() }()
+			_ = s.Render(80)
+		}()
+		if recovered == nil {
+			t.Fatal("Render did not panic after CloseExternally")
+		}
+		if got, ok := recovered.(string); !ok || got != errQuestionnaireExternallyClosed {
+			t.Fatalf("Render panic = %#v, want %q", recovered, errQuestionnaireExternallyClosed)
+		}
+	}
+
+	t.Run("CloseExternally before SetInvalidate does not wake invalidate prematurely", func(t *testing.T) {
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		session.CloseExternally()
+
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+		if invalidates != 0 {
+			t.Fatalf("SetInvalidate invoked callback %d times before first Render, want 0", invalidates)
+		}
+		assertRenderPanics(t, session)
+	})
+
+	t.Run("CloseExternally after SetInvalidate but before first Render does not wake invalidate", func(t *testing.T) {
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+
+		session.CloseExternally()
+		if invalidates != 0 {
+			t.Fatalf("CloseExternally invoked invalidate %d times before first Render, want 0", invalidates)
+		}
+		assertRenderPanics(t, session)
+	})
+
+	t.Run("CloseExternally after first Render wakes invalidate once and subsequent Render panics", func(t *testing.T) {
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+
+		if lines := session.Render(80); len(lines) == 0 {
+			t.Fatal("initial Render returned no lines")
+		}
+		session.CloseExternally()
+		if invalidates != 1 {
+			t.Fatalf("CloseExternally invoked invalidate %d times after first Render, want 1", invalidates)
+		}
+		// Idempotent: a second call must not wake invalidate again.
+		session.CloseExternally()
+		if invalidates != 1 {
+			t.Fatalf("second CloseExternally invoked invalidate %d times, want 1", invalidates)
+		}
+		assertRenderPanics(t, session)
+	})
+
+	t.Run("RequireSyncMountRender blocks background pre-mount Render from setting rendered or panicking", func(t *testing.T) {
+		renderInBackground := func(s *QuestionnaireSession) (lines []string, recovered any) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer func() { recovered = recover() }()
+				lines = s.Render(80)
+			}()
+			<-done
+			return lines, recovered
+		}
+
+		// Real RequireSyncMountRender (stack check for mountQuestionnaire):
+		// background goroutine renders before and after CloseExternally must
+		// neither mark rendered nor panic.
+		session := NewQuestionnaireSession(sessionConfig(singleParams()))
+		session.RequireSyncMountRender()
+		invalidates := 0
+		session.SetInvalidate(func() { invalidates++ })
+
+		lines, recovered := renderInBackground(session)
+		if recovered != nil {
+			t.Fatalf("pre-close background Render panicked: %#v", recovered)
+		}
+		if len(lines) == 0 {
+			t.Fatal("pre-close background Render returned no lines")
+		}
+
+		session.CloseExternally()
+		if invalidates != 0 {
+			t.Fatalf("CloseExternally invoked invalidate %d times after background-only Render, want 0", invalidates)
+		}
+
+		lines, recovered = renderInBackground(session)
+		if recovered != nil {
+			t.Fatalf("post-close background Render panicked before sync mount Render: %#v", recovered)
+		}
+		if len(lines) != 0 {
+			t.Fatalf("post-close background Render returned %d lines, want 0", len(lines))
+		}
+
+		// Sync-mount transition: once the synchronous mount Render runs,
+		// pre-mount CloseExternally panics immediately.
+		inSyncMount := false
+		gated := NewQuestionnaireSession(sessionConfig(singleParams()))
+		gated.requireSyncMountRender(func() bool { return inSyncMount })
+		gatedInvalidates := 0
+		gated.SetInvalidate(func() { gatedInvalidates++ })
+
+		if _, rec := renderInBackground(gated); rec != nil {
+			t.Fatalf("gated pre-close background Render panicked: %#v", rec)
+		}
+		gated.CloseExternally()
+		if gatedInvalidates != 0 {
+			t.Fatalf("gated CloseExternally invoked invalidate %d times before sync mount Render, want 0", gatedInvalidates)
+		}
+		if lines, rec := renderInBackground(gated); rec != nil || len(lines) != 0 {
+			t.Fatalf("gated post-close background Render = (%d lines, panic=%#v), want (0, nil)", len(lines), rec)
+		}
+		inSyncMount = true
+		assertRenderPanics(t, gated)
+
+		// After a normal initial sync-mount Render, rendered=true stays latched:
+		// CloseExternally wakes invalidate once and subsequent background Renders
+		// panic immediately without requiring the mount call stack.
+		inSyncMount = true
+		postMount := NewQuestionnaireSession(sessionConfig(singleParams()))
+		postMount.requireSyncMountRender(func() bool { return inSyncMount })
+		postInvalidates := 0
+		postMount.SetInvalidate(func() { postInvalidates++ })
+
+		if lines := postMount.Render(80); len(lines) == 0 {
+			t.Fatal("initial sync mount Render returned no lines")
+		}
+		inSyncMount = false
+		postMount.CloseExternally()
+		if postInvalidates != 1 {
+			t.Fatalf("CloseExternally invoked invalidate %d times after sync mount Render, want 1", postInvalidates)
+		}
+		if _, rec := renderInBackground(postMount); rec != errQuestionnaireExternallyClosed {
+			t.Fatalf("post-mount background Render panic = %#v, want %q", rec, errQuestionnaireExternallyClosed)
+		}
+	})
+}
+
+// TestWireInlineConcurrentPreMountAnswer races rpiv:ask-user:answer dispatches
+// against inline tool_call mounting without waiting for ui.custom to arrive on
+// the wire. Across repeated rounds this exercises the Open→Attach, Attach→Custom,
+// SetInvalidate→beginHostCall("ui.custom") and initial Render windows; none may
+// drop the answer or deadlock waitCall.
+func TestWireInlineConcurrentPreMountAnswer(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	const rounds = 15
+	for i := 0; i < rounds; i++ {
+		reqID := fmt.Sprintf("req-race-%d", i)
+		callID := fmt.Sprintf("call-race-%d", i)
+
+		h.sendToolCall(reqID, callID, oneQuestionArgs("Race inline?"))
+
+		// Fire answers without waiting for ui.custom mount. If the first dispatch
+		// arrives before execute() opens the questionnaire, retry until the
+		// channel accepts it (ok: true).
+		for attempt := 0; ; attempt++ {
+			dispatchID := fmt.Sprintf("%s-disp-%d", reqID, attempt)
+			h.sendAnswerDispatch(dispatchID, answerPayload(callID, dispatchID, 0))
+			h.waitEvent("verdict for "+dispatchID, func() bool {
+				return h.emitFor(dispatchID) != nil
+			})
+			emit := h.emitFor(dispatchID)
+			if ok, _ := emit.json["ok"].(bool); ok {
+				break
+			}
+			if attempt >= 50 {
+				t.Fatalf("round %d: answer was never accepted, last verdict = %v", i, emit.json)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		h.waitEvent("tool_call response for "+reqID, func() bool {
+			return h.sawResponse(reqID)
+		})
+		details := toolResultDetails(t, h.response(reqID))
+		if cancelled, _ := details["cancelled"].(bool); cancelled {
+			t.Fatalf("round %d: tool result cancelled: %v", i, details)
+		}
+		answers, _ := details["answers"].([]any)
+		if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+			t.Fatalf("round %d: answers = %v, want A", i, details)
+		}
+	}
+}
+
+// TestWireInlineConcurrentPreMountAnswerWithWidthStorm hammers the extension
+// connection with alternating width_change notify frames (80 <-> 96) while
+// racing inline tool_call mounts against rpiv:ask-user:answer dispatches across
+// 50 rounds. Without sync-mount call-stack gating on Render, a width_change
+// arriving between overlay.start and beginHostCall("ui.custom") wakes the
+// background render goroutine, prematurely sets rendered=true / panics on
+// externallyClosed, and emits ui.custom.close before ui.custom is on the wire,
+// deadlocking waitCall.
+func TestWireInlineConcurrentPreMountAnswerWithWidthStorm(t *testing.T) {
+	h := startWireHost(t, false, true)
+	h.waitEvent("the answer-channel subscription", h.subscribed)
+
+	stopStorm := make(chan struct{})
+	var stormWG sync.WaitGroup
+	stormWG.Add(1)
+	go func() {
+		defer stormWG.Done()
+		widths := [2]int{80, 96}
+		for idx := 0; ; idx++ {
+			select {
+			case <-stopStorm:
+				return
+			default:
+			}
+			h.writeRaw(map[string]any{
+				"type": "notify",
+				"notify": map[string]any{
+					"method": "width_change",
+					"args":   map[string]any{"width": widths[idx&1]},
+				},
+			})
+		}
+	}()
+	defer func() {
+		close(stopStorm)
+		stormWG.Wait()
+	}()
+
+	const rounds = 50
+	for i := 0; i < rounds; i++ {
+		reqID := fmt.Sprintf("req-storm-%d", i)
+		callID := fmt.Sprintf("call-storm-%d", i)
+
+		h.sendToolCall(reqID, callID, oneQuestionArgs("Storm inline?"))
+
+		for attempt := 0; ; attempt++ {
+			dispatchID := fmt.Sprintf("%s-disp-%d", reqID, attempt)
+			h.sendAnswerDispatch(dispatchID, answerPayload(callID, dispatchID, 0))
+			h.waitEvent("verdict for "+dispatchID, func() bool {
+				return h.emitFor(dispatchID) != nil
+			})
+			emit := h.emitFor(dispatchID)
+			if ok, _ := emit.json["ok"].(bool); ok {
+				break
+			}
+			if attempt >= 50 {
+				t.Fatalf("round %d: answer was never accepted, last verdict = %v", i, emit.json)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		h.waitEvent("tool_call response for "+reqID, func() bool {
+			return h.sawResponse(reqID)
+		})
+		details := toolResultDetails(t, h.response(reqID))
+		if cancelled, _ := details["cancelled"].(bool); cancelled {
+			t.Fatalf("round %d: tool result cancelled: %v", i, details)
+		}
+		answers, _ := details["answers"].([]any)
+		if len(answers) != 1 || stringArg(answers[0].(map[string]any), "answer") != "A" {
+			t.Fatalf("round %d: answers = %v, want A", i, details)
+		}
+	}
+
+	if len(h.earlyCloseKeys) != 0 {
+		t.Fatalf("observed close-before-call frames for keys: %v", h.earlyCloseKeys)
+	}
+
+	// Inline slot must not leak after the storm.
+	release := claimInlineSlot()
+	if release == nil {
+		t.Fatal("inline slot leaked after width_change storm")
+	}
+	release()
 }

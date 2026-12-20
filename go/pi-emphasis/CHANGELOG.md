@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-20
+
+### Fixed
+
+- **粗体裸邮箱闭合后紧贴 `@domain` 尾巴的伪 mailto**：`moveCloseBehindMarker` 将粗体闭合转义移到 `**`/`__` 标记之后时，若其后紧贴 `@domain` 延续段（如 `**a@b.c**@d.e`）或衔接下一裸邮箱的孤立 `@`/`-`/`_` 链，现通过共享 `bareEmailTailLen` 将闭合转义继续延后到尾巴之后（必要时并入 carry 延后至链尾邮箱之后），避免宿主 `markedInlineURL` 将 `\x1b[39m@d.e` 误识别为 `mailto:39m@d.e`。
+
 ## [0.1.2] - 2026-12-18
 
 ### Fixed
