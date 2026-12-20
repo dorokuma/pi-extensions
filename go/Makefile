@@ -3,14 +3,14 @@ PIG_HOME_DIR ?= $(or $(PIG_HOME),$(HOME)/.pig)
 PIG := ./bin/pig-test
 PIG_ISOLATED_DIR ?= $(PIG_HOME_DIR)/agent
 
-# RETIRED: herdsman, moshi-hooks and pi-context-pruning are retired from the
-# deployed ~/.pig/agent/extensions set (no symlinks there anymore). Their
-# sources stay archived in this tree and in go.work for reference, but they no
-# longer participate in the default build/vet/test loop. Run
-# `cd <component> && go build/vet/test ./...` manually if the archived source
-# needs to be exercised. (herdr-agent-state was removed entirely with the
-# classic herdr retirement; it is not listed here.)
-RETIRED_COMPONENTS := herdsman moshi-hooks pi-context-pruning
+# RETIRED: moshi-hooks is retired from the deployed ~/.pig/agent/extensions set
+# (no symlinks there anymore). Its source stays archived in this tree and in
+# go.work for reference, but it no longer participates in the default
+# build/vet/test loop. Run `cd <component> && go build/vet/test ./...` manually
+# if the archived source needs to be exercised. (herdsman and pi-context-pruning
+# were removed entirely with their archival cleanup; herdr-agent-state was
+# removed entirely with the classic herdr retirement — neither is listed here.)
+RETIRED_COMPONENTS := moshi-hooks
 ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod)))
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
 ACTIVE_TOP_COMPONENTS := $(filter-out pigsdk $(RETIRED_COMPONENTS),$(patsubst %/go.mod,%,$(wildcard */go.mod)))

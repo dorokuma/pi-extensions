@@ -12,7 +12,7 @@
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
 [![Go Extensions: 13](https://img.shields.io/badge/Go%20Extensions-13-818cf8?style=flat-square&labelColor=18181b)](#extensions)
-[![Registry Entries: 21](https://img.shields.io/badge/Registry%20Entries-21-34d399?style=flat-square&labelColor=18181b)](#quick-start)
+[![Registry Entries: 20](https://img.shields.io/badge/Registry%20Entries-20-34d399?style=flat-square&labelColor=18181b)](#quick-start)
 [![PiG & Pi](https://img.shields.io/badge/Runtime-PiG%20%2F%20Pi-fbbf24?style=flat-square&labelColor=18181b)](#extensions)
 
 [Quick Start](#quick-start) · [Extensions](#extensions) · [Standalone CLI Tools](#standalone-cli-tools) · [Development](#development)
@@ -21,14 +21,14 @@
 
 </div>
 
-`pi-extensions` houses 13 zero-Node Go extensions ([`go/`](go)) loaded directly by PiG alongside TypeScript extensions ([`extensions/`](extensions)) for Node-enabled Pi setups. All 21 managed, upstream, and external entries are tracked in [`federated/registry.json`](federated/registry.json) and inspected or synced through [`install.sh`](install.sh).
+`pi-extensions` houses 13 zero-Node Go extensions ([`go/`](go)) loaded directly by PiG alongside TypeScript extensions ([`extensions/`](extensions)) for Node-enabled Pi setups. All 20 managed, upstream, and external entries are tracked in [`federated/registry.json`](federated/registry.json) and inspected or synced through [`install.sh`](install.sh).
 
 ## Quick Start
 
 `install.sh` requires **Go 1.26+** locally because it runs the installer from source rather than downloading release binaries. It sets `GOWORK=off` automatically for the pure standard-library installer, so fresh clones work without running `make -C go sdk-link` first. The default target directory is `~/.pig/agent/extensions`, overridable via `--dest-dir <DIR>` or `PI_EXT_DEST_DIR`:
 
 ```bash
-# List all 21 registered extensions and their live status
+# List all 20 registered extensions and their live status
 bash install.sh --list
 
 # Run a read-only audit of checksums, permissions, and unregistered files
@@ -52,10 +52,10 @@ Deploy native Go extensions by symlinking or copying `go/<module>` to `~/.pig/ag
 | --- | --- | --- |
 | `native` | 13 | Loaded directly by PiG from `<destDir>/<destName>/go.mod`; checked read-only by `--list` and `--audit` without writing |
 | `hosted` | 4 | Copied from `extensions/<name>/src/<name>.ts`, or skipped automatically when a matching `<destDir>/<destName>/go.mod` exists |
-| `federated` | 2 | Delegates to the upstream repo's `integrations/pi/install.sh` when no matching `<destDir>/<destName>/go.mod` is active |
+| `federated` | 1 | Delegates to the upstream repo's `integrations/pi/install.sh` when no matching `<destDir>/<destName>/go.mod` is active |
 | `external` | 2 | Out-of-band files (`herdr-agent-state`, `moshi-hooks`) inspected read-only during `--audit` and never modified |
 
-- **Native Go priority**: When `<destDir>/<destName>/go.mod` exists (aligned with the target `.ts` basename, such as `pi-cache-stats` installing as `cache-stats.ts` alongside `cache-stats/`), `install.sh` skips copying `<destName>.ts` and removes leftover `.ts` files so duplicate hooks never fire.
+- **Native Go priority**: When `<destDir>/<destName>/go.mod` exists (aligned with the target `.ts` basename, such as `codegraph-go` installing as `codegraph-go.ts` alongside `codegraph-go/`), `install.sh` skips copying `<destName>.ts` and removes leftover `.ts` files so duplicate hooks never fire.
 - **Node-free host protection**: Applies only to the default `~/.pig/agent/extensions` directory when `node` is not in `PATH`: `--all` automatically skips `.ts` extensions that have no native Go replacement, while installing one by name exits with an error. Staging into another directory via `--dest-dir` or setting `PI_EXT_ALLOW_ZERO_NODE_TS=1` bypasses this restriction.
 - **External file protection**: Out-of-band files such as `herdr-agent-state.ts` are checked read-only during `--audit` and are never overwritten.
 
@@ -82,8 +82,8 @@ Deploy native Go extensions by symlinking or copying `go/<module>` to `~/.pig/ag
 ### TypeScript and Upstream Federated Entries
 
 - **[`extensions/magpie-image`](extensions/magpie-image)**: Registers image generation (`POST http://127.0.0.1:3425/v1/images/generations`, configurable via `MAGPIE_IMAGE_BASE_URL` and `MAGPIE_IMAGE_MODEL`) under provider `magpie-image` without overwriting chat models under `magpie`.
-- **Node Pi counterparts & upstream entries**: [`extensions/auto-continue`](extensions/auto-continue), [`extensions/no-tables`](extensions/no-tables), and [`extensions/jev-gate`](extensions/jev-gate) serve Node-based Pi hosts, while `codegraph-go` and `pi-cache-stats` delegate to their upstream repository installers when native Go directories are absent.
-- **Retired archive directories**: `go/herdsman`, `go/moshi-hooks` (do not confuse with the active external `moshi-hooks` extension), `go/pi-context-pruning`, and `extensions/exclude-tools-guard` are archived retired directories and are excluded from the 21 active registry entries.
+- **Node Pi counterparts & upstream entries**: [`extensions/auto-continue`](extensions/auto-continue), [`extensions/no-tables`](extensions/no-tables), and [`extensions/jev-gate`](extensions/jev-gate) serve Node-based Pi hosts, while `codegraph-go` delegates to its upstream repository installer when the native Go directory is absent.
+- **Retired archive directories**: `go/moshi-hooks` (do not confuse with the active external `moshi-hooks` extension) and `extensions/exclude-tools-guard` are archived retired directories and are excluded from the 20 active registry entries. (`go/herdsman` and `go/pi-context-pruning` were removed entirely with their archival cleanup.)
 
 ## Standalone CLI Tools
 

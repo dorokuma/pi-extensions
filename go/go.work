@@ -9,12 +9,10 @@ use (
 	./codegraph-go
 	./deliver-report
 	./tool-guard
-	./herdsman
 	./jev-gate
 	./jev-gate/cmd/jev-mcp
 	./moshi-hooks
 	./no-tables
-	./pi-context-pruning
 	./pi-emphasis
 	./pi-env
 	./pi-my-compact-ui

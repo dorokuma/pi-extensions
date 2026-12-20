@@ -1,5 +1,5 @@
 {
-  "_comment": "联邦式 Pi 扩展注册表：共 21 条（hosted 4 + federated 2 + external 2 + native 13，其中 auto-continue-go 登记未部署）。install.sh 以此为唯一数据源驱动 --list/--all/--audit/级联。类别口径：hosted=本仓托管源、直接逐字节同步 TS；federated=源留宿主仓、本仓仅级联调用其 install.sh；external=带外托管（herdr/moshi-hook 外部工具生成）、只读巡检、绝不写；native=PiG 原生 Go 扩展（pig 直接加载 <destDir>/<name> 目录中的 go.mod，本仓源在 go/<name>；entryKind=go-module 无 destFile，install.sh 不做 TS 安装只读巡检）。原 TS 桥扩展已归档至 archive/（归档 tag 见仓内 tag 列表），不再属托管扩展。",
+  "_comment": "联邦式 Pi 扩展注册表：共 20 条（hosted 4 + federated 1 + external 2 + native 13，其中 auto-continue-go 登记未部署）。install.sh 以此为唯一数据源驱动 --list/--all/--audit/级联。类别口径：hosted=本仓托管源、直接逐字节同步 TS；federated=源留宿主仓、本仓仅级联调用其 install.sh；external=带外托管（herdr/moshi-hook 外部工具生成）、只读巡检、绝不写；native=PiG 原生 Go 扩展（pig 直接加载 <destDir>/<name> 目录中的 go.mod，本仓源在 go/<name>；entryKind=go-module 无 destFile，install.sh 不做 TS 安装只读巡检）。原 TS 桥扩展已归档至 archive/（归档 tag 见仓内 tag 列表），不再属托管扩展。",
   "schemaVersion": 1,
   "defaultDestDir": "~/.pig/agent/extensions",
   "settingsJson": "~/.pig/agent/settings.json",
@@ -81,21 +81,6 @@
         "sourcePath": "../codegraph-go/integrations/pi/codegraph-go.ts",
         "hostRepo": "../codegraph-go",
         "installScript": "../codegraph-go/integrations/pi/install.sh",
-        "installDestEnv": "PI_EXT_DEST"
-      }
-    },
-    {
-      "name": "pi-cache-stats",
-      "category": "federated",
-      "managed": "upstream-repo",
-      "destFile": "cache-stats.ts",
-      "targetPath": "~/.pig/agent/extensions/cache-stats.ts",
-      "deployedAs": "cache-stats",
-      "authority": {
-        "kind": "host-repo-cascade",
-        "sourcePath": "../pi-cache-stats/extensions/cache-stats.ts",
-        "hostRepo": "../pi-cache-stats",
-        "installScript": "../pi-cache-stats/integrations/pi/install.sh",
         "installDestEnv": "PI_EXT_DEST"
       }
     },
