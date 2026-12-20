@@ -159,14 +159,14 @@ assert_not_contains "$out" "WARN" "federated zero WARN"
 # ========== 3) 上游脚本不存在 + 原生 Go 在位：安装跳过零 WARN；只读状态合并上报 ==========
 echo "== federated: missing upstream script + native Go active"
 T3="$TMP_ROOT/t3"
-mkdir -p "$T3/go-cache-stats"
-touch "$T3/go-cache-stats/go.mod"
-ln -s "$T3/go-cache-stats" "$T3/cache-stats"
+mkdir -p "$T3/go-codegraph-go"
+touch "$T3/go-codegraph-go/go.mod"
+ln -s "$T3/go-codegraph-go" "$T3/codegraph-go"
 mkdir -p "$T3/federated"
-# registry 中 pi-cache-stats 上游脚本指向不存在路径
-jq '(.extensions[] | select(.name=="pi-cache-stats") | .authority.installScript) = "/nonexistent/install.sh"' "$REGISTRY" > "$T3/federated/registry.json"
+# registry 中 codegraph-go 上游脚本指向不存在路径
+jq '(.extensions[] | select(.name=="codegraph-go") | .authority.installScript) = "/nonexistent/install.sh"' "$REGISTRY" > "$T3/federated/registry.json"
 cp "$INSTALL" "$T3/install.sh"
-out="$(cd "$T3" && bash ./install.sh --dest-dir "$T3" pi-cache-stats 2>&1)"
+out="$(cd "$T3" && bash ./install.sh --dest-dir "$T3" codegraph-go 2>&1)"
 assert_not_contains "$out" "WARN" "federated missing upstream but native Go → no WARN"
 assert_contains "$out" "skipped" "federated missing upstream but native Go → skipped"
 
@@ -175,23 +175,23 @@ assert_contains "$out" "skipped" "federated missing upstream but native Go → s
 # missing (upstream script not found; native Go active at ...) / MISMATCH，不得只报
 # native Go active 而掩盖上游脚本缺失。
 out="$(cd "$T3" && bash ./install.sh --list --dest-dir "$T3" 2>&1)"
-t3line="$(printf '%s\n' "$out" | grep '^pi-cache-stats')"
-assert_contains "$t3line" "missing (upstream script not found; native Go active at $T3/cache-stats)" "list merges missing upstream + native Go"
+t3line="$(printf '%s\n' "$out" | grep -E '^codegraph-go[[:space:]]')"
+assert_contains "$t3line" "missing (upstream script not found; native Go active at $T3/codegraph-go)" "list merges missing upstream + native Go"
 out="$(cd "$T3" && bash ./install.sh --audit --dest-dir "$T3" 2>&1)"
-t3line="$(printf '%s\n' "$out" | grep '^pi-cache-stats')"
-assert_contains "$t3line" "MISMATCH — missing (upstream script not found; native Go active at $T3/cache-stats)" "audit MISMATCH for merged status"
+t3line="$(printf '%s\n' "$out" | grep -E '^codegraph-go[[:space:]]')"
+assert_contains "$t3line" "MISMATCH — missing (upstream script not found; native Go active at $T3/codegraph-go)" "audit MISMATCH for merged status"
 
 # 无 go.mod 对照：federated 上游脚本缺失且无原生 Go → missing (upstream script not found)。
 T3N="$TMP_ROOT/t3n"
 mkdir -p "$T3N/federated"
-jq '(.extensions[] | select(.name=="pi-cache-stats") | .authority.installScript) = "/nonexistent/install.sh"' "$REGISTRY" > "$T3N/federated/registry.json"
+jq '(.extensions[] | select(.name=="codegraph-go") | .authority.installScript) = "/nonexistent/install.sh"' "$REGISTRY" > "$T3N/federated/registry.json"
 cp "$INSTALL" "$T3N/install.sh"
 out="$(cd "$T3N" && bash ./install.sh --list --dest-dir "$T3N" 2>&1)"
-t3nline="$(printf '%s\n' "$out" | grep '^pi-cache-stats')"
+t3nline="$(printf '%s\n' "$out" | grep -E '^codegraph-go[[:space:]]')"
 assert_contains "$t3nline" "missing (upstream script not found)" "list plain missing upstream"
 assert_not_contains "$t3nline" "native Go active at" "list plain missing upstream no native dir"
 out="$(cd "$T3N" && bash ./install.sh --audit --dest-dir "$T3N" 2>&1)"
-t3nline="$(printf '%s\n' "$out" | grep '^pi-cache-stats')"
+t3nline="$(printf '%s\n' "$out" | grep -E '^codegraph-go[[:space:]]')"
 assert_contains "$t3nline" "MISMATCH — missing (upstream script not found)" "audit MISMATCH plain missing upstream"
 
 # ========== 4) 对照组：悬空软链 / 无 go.mod 不触发 ==========
