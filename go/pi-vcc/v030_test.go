@@ -114,7 +114,7 @@ func TestOriginalTask_PreservesUserRequestTagAndSurvivesCascadingMerges(t *testi
 	})
 
 	// A task longer than OriginalTaskMaxChars is clipped and points at expand.
-	longTask := "Please do the following long task: " + strings.Repeat("alpha ", 600)
+	longTask := "Please do the following long task: " + strings.Repeat("alpha ", 1000)
 	blocks := FilterNoise(Normalize([]map[string]any{{"role": "user", "content": longTask}}, nil))
 	items := ExtractOriginalTask(blocks)
 	if len(items) < 2 {
@@ -124,7 +124,7 @@ func TestOriginalTask_PreservesUserRequestTagAndSurvivesCascadingMerges(t *testi
 		t.Fatalf("the (#N) ref is not pinned to the first line: %q", items[0])
 	}
 	last := items[len(items)-1]
-	if !strings.Contains(last, "truncated at 2400 chars") || !strings.Contains(last, "expand:[0]") {
+	if !strings.Contains(last, "truncated at 4800 chars") || !strings.Contains(last, "expand:[0]") {
 		t.Fatalf("the truncation hint is missing: %q", last)
 	}
 	body := items[:len(items)-1]
@@ -760,6 +760,189 @@ func TestV031_CollapsesProjectConstraintsInOriginalTaskAndAfterCompact(t *testin
 	}
 	if !strings.Contains(out, "完成标准：测试全绿并交付报告。") {
 		t.Fatalf("after_compact lost the completion criteria:\n%s", out)
+	}
+}
+
+func TestV032_OriginalTaskFits4800CharsWithoutTruncation(t *testing.T) {
+	// ~3.8k chars including completion criteria: must survive whole.
+	body := "Implement the v0.3.2 layer-1 summary feature as specified. " +
+		strings.Repeat("alpha ", 600) +
+		"完成标准：测试全绿并交付报告。"
+	if jsLen(body) > OriginalTaskMaxChars {
+		t.Fatalf("fixture body is %d units, over %d", jsLen(body), OriginalTaskMaxChars)
+	}
+	blocks := FilterNoise(Normalize([]map[string]any{{"role": "user", "content": body}}, nil))
+	items := ExtractOriginalTask(blocks)
+	joined := strings.Join(items, "\n")
+	if strings.Contains(joined, "truncated at") {
+		t.Fatalf("a sub-4800 task was truncated:\n%s", joined)
+	}
+	if !strings.Contains(joined, "完成标准：测试全绿并交付报告。") || !strings.Contains(joined, "Implement the v0.3.2 layer-1 summary feature") {
+		t.Fatalf("the task body was not preserved whole:\n%s", joined)
+	}
+	// Over 4800 still truncates and points at expand.
+	over := "Please do the following long task: " + strings.Repeat("alpha ", 1000)
+	overBlocks := FilterNoise(Normalize([]map[string]any{{"role": "user", "content": over}}, nil))
+	overItems := ExtractOriginalTask(overBlocks)
+	if len(overItems) == 0 || !strings.Contains(overItems[len(overItems)-1], "truncated at 4800 chars") {
+		t.Fatalf("an over-4800 task did not produce the truncation hint: %#v", overItems)
+	}
+}
+
+func v032FailedCommandMessages() []map[string]any {
+	return []map[string]any{
+		{"role": "user", "content": "please fix the build and run the tests"},
+		{"role": "bashExecution", "command": "go test ./...", "output": "FAIL STDOUT_NOISE_SHOULD_NOT_APPEAR", "exitCode": float64(1)},
+		{"role": "bashExecution", "command": "rm -rf /tmp/x", "cancelled": true},
+		{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": "call-b", "name": "bash", "arguments": map[string]any{"command": "make check"}}}},
+		{"role": "toolResult", "toolName": "bash", "toolCallId": "call-b", "isError": true, "content": "Error: exit status 1\nexited with code 2\nSTDOUT_NOISE_SHOULD_NOT_APPEAR"},
+		{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": "call-success", "name": "bash", "arguments": map[string]any{"command": "cat aftercompact.go"}}}},
+		{"role": "toolResult", "toolName": "bash", "toolCallId": "call-success", "isError": false, "details": map[string]any{"exitCode": float64(0)}, "content": "source excerpt\nCommand exited with code 5\nend of source\n "},
+		{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": "call-cm", "name": "codemode", "arguments": map[string]any{"code": "await tools.bash({command: 'pytest -q'})"}}}},
+		{"role": "toolResult", "toolName": "codemode", "toolCallId": "call-cm", "content": "done", "nestedCalls": map[string]any{"calls": []any{map[string]any{"name": "bash", "arguments": map[string]any{"command": "pytest -q"}, "status": "error", "error": "boom STDOUT_NOISE_SHOULD_NOT_APPEAR"}}}},
+		{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": "call-footer", "name": "bash", "arguments": map[string]any{"command": "exit 6"}}}},
+		{"role": "toolResult", "toolName": "bash", "toolCallId": "call-footer", "isError": false, "details": map[string]any{"exitCode": float64(0)}, "content": "failure output\nCommand exited with code 6\n "},
+		{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": "call-nonzero", "name": "bash", "arguments": map[string]any{"command": "go build ./..."}}}},
+		{"role": "toolResult", "toolName": "bash", "toolCallId": "call-nonzero", "isError": false, "details": map[string]any{"exitCode": float64(3)}, "content": "build failed"},
+	}
+}
+
+func TestV032_SummaryIncludesFailedCommandsAndMergesCap8(t *testing.T) {
+	messages := v032FailedCommandMessages()
+	blocks := FilterNoise(Normalize(messages, nil))
+	got := ExtractFailedCommands(blocks)
+	want := []string{
+		"(#1) [exit 1]: go test ./...",
+		"(#2) [cancelled]: rm -rf /tmp/x",
+		"(#3, result #4) [exit 2]: make check",
+		"(#8) [nested bash error]: pytest -q",
+		"(#9, result #10) [exit 6]: exit 6",
+		"(#11, result #12) [exit 3]: go build ./...",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ExtractFailedCommands = %#v, want %d entries", got, len(want))
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("ExtractFailedCommands[%d] = %q, want %q", i, got[i], w)
+		}
+	}
+	for _, line := range got {
+		if strings.Contains(line, "STDOUT_NOISE") {
+			t.Fatalf("stdout leaked into a failed-command line: %q", line)
+		}
+	}
+	// The successful call with a mid-body fake exit code must not appear.
+	if strings.Contains(strings.Join(got, "\n"), "cat aftercompact.go") {
+		t.Fatalf("a successful result with a mid-body exit-code line was flagged: %#v", got)
+	}
+
+	// End-to-end: the summary renders [Failed Commands] before [User Messages].
+	summary := Compile(CompileInput{Messages: messages})
+	section := sectionOf(summary, "Failed Commands")
+	if section == "" {
+		t.Fatalf("the summary has no [Failed Commands] section:\n%s", summary)
+	}
+	if strings.Contains(summary, "STDOUT_NOISE") {
+		t.Fatalf("the summary leaked stdout:\n%s", summary)
+	}
+	if idxFC, idxUM := strings.Index(summary, "[Failed Commands]"), strings.Index(summary, "[User Messages]"); idxFC < 0 || (idxUM >= 0 && idxFC > idxUM) {
+		t.Fatalf("the [Failed Commands] section is misplaced in the summary:\n%s", summary)
+	}
+	if strings.Contains(section, "cat aftercompact.go") {
+		t.Fatalf("the summary flagged a successful call:\n%s", section)
+	}
+
+	// No-failure sessions render no section at all.
+	benign := []map[string]any{
+		{"role": "user", "content": "please fix the build"},
+		{"role": "assistant", "content": "on it"},
+	}
+	if got := ExtractFailedCommands(FilterNoise(Normalize(benign, nil))); got != nil {
+		t.Fatalf("a clean session produced failed commands: %#v", got)
+	}
+	if sectionOf(Compile(CompileInput{Messages: benign}), "Failed Commands") != "" {
+		t.Fatalf("a clean session rendered a [Failed Commands] section")
+	}
+
+	// Merge: dedup by command (indices differ) keeping newest, cap at 8.
+	prev := "[Failed Commands]\n- (#1) [exit 1]: go test ./...\n- (#2) [cancelled]: rm -rf /tmp/x\n- (#3, result #4) [exit 2]: make check\n- (#8) [nested bash error]: pytest -q\n- (#9, result #10) [exit 6]: exit 6\n- (#11, result #12) [exit 3]: go build ./..."
+	fresh := "[Failed Commands]\n- (#0, result #1) [exit 2]: make check\n- (#2) [exit 9]: newcmd-a\n- (#3) [exit 9]: newcmd-b\n- (#4) [exit 9]: newcmd-c\n- (#5) [exit 9]: newcmd-d"
+	merged := mergeHeaderSection("Failed Commands", prev, fresh)
+	if count := len(jsSplitLines(merged)) - 1; count != FailedCommandsCap {
+		t.Fatalf("merged [Failed Commands] has %d entries, want %d (deduped then capped):\n%s", count, FailedCommandsCap, merged)
+	}
+	if strings.Count(merged, "make check") != 1 || !strings.Contains(merged, "newcmd-d") {
+		t.Fatalf("the merge did not dedup to the newest copy:\n%s", merged)
+	}
+	if strings.Contains(merged, "go test ./...") || strings.Contains(merged, "rm -rf /tmp/x") {
+		t.Fatalf("the cap kept the oldest entries:\n%s", merged)
+	}
+	// Cap: 10 distinct failures merge to the newest 8.
+	var prevLines, freshLines []string
+	for i := 0; i < 6; i++ {
+		prevLines = append(prevLines, "- (#"+jsNumberString(float64(i))+") [exit 1]: capcmd-"+jsNumberString(float64(i)))
+	}
+	for i := 6; i < 10; i++ {
+		freshLines = append(freshLines, "- (#"+jsNumberString(float64(i))+") [exit 1]: capcmd-"+jsNumberString(float64(i)))
+	}
+	capped := mergeHeaderSection("Failed Commands", "[Failed Commands]\n"+strings.Join(prevLines, "\n"), "[Failed Commands]\n"+strings.Join(freshLines, "\n"))
+	if count := len(jsSplitLines(capped)) - 1; count != FailedCommandsCap {
+		t.Fatalf("merged [Failed Commands] has %d entries, want %d:\n%s", count, FailedCommandsCap, capped)
+	}
+	if strings.Contains(capped, "capcmd-0") || strings.Contains(capped, "capcmd-1") {
+		t.Fatalf("the cap kept the oldest entries:\n%s", capped)
+	}
+	if !strings.Contains(capped, "capcmd-9") {
+		t.Fatalf("the cap dropped the newest entry:\n%s", capped)
+	}
+}
+
+func TestV032_FailedCommandsUnpairedSecondResultDoesNotConsumeFirst(t *testing.T) {
+	// No ToolCallID on either side: the first call/result pair is a failure,
+	// the second is a success. Only the first failure may be recorded.
+	blocks := []NormalizedBlock{
+		{Kind: KindToolCall, Name: "bash", Args: map[string]any{"command": "uniq-first-fail"}, SourceIndex: 0, HasSource: true},
+		{Kind: KindToolResult, Name: "bash", IsError: true, HasExit: true, ExitCode: 1, Text: "boom", SourceIndex: 1, HasSource: true},
+		{Kind: KindToolCall, Name: "bash", Args: map[string]any{"command": "uniq-second-ok"}, SourceIndex: 2, HasSource: true},
+		{Kind: KindToolResult, Name: "bash", HasExit: true, ExitCode: 0, Text: "ok", SourceIndex: 3, HasSource: true},
+	}
+	if got := ExtractFailedCommands(blocks); len(got) != 1 || got[0] != "(#0, result #1) [exit 1]: uniq-first-fail" {
+		// The no-source-free variant of this assertion is checked by the
+		// duplicate-result test below; here the sourced form must be exact.
+		t.Fatalf("ExtractFailedCommands = %#v, want only the first failure", got)
+	}
+}
+
+func TestV032_FailedCommandsDuplicateResultDoesNotReconsume(t *testing.T) {
+	// A second result for an already-consumed unpaired call must not pair
+	// again: the residual pending call is removed on first pairing.
+	blocks := []NormalizedBlock{
+		{Kind: KindToolCall, Name: "bash", Args: map[string]any{"command": "uniq-dup-cmd"}, SourceIndex: 0, HasSource: true},
+		{Kind: KindToolResult, Name: "bash", IsError: true, HasExit: true, ExitCode: 1, Text: "boom", SourceIndex: 1, HasSource: true},
+		{Kind: KindToolResult, Name: "bash", IsError: true, HasExit: true, ExitCode: 2, Text: "boom again", SourceIndex: 2, HasSource: true},
+	}
+	if got := ExtractFailedCommands(blocks); len(got) != 1 {
+		t.Fatalf("ExtractFailedCommands = %#v, want exactly one entry (first pairing only)", got)
+	}
+}
+
+func TestV032_FailedCommandsNoSourcePairedLineDedupes(t *testing.T) {
+	// HasSource == false on both sides: the paired failure line must carry
+	// no source reference and no leading space, and must dedup against the
+	// sourced rendering of the same command.
+	blocks := []NormalizedBlock{
+		{Kind: KindToolCall, Name: "bash", Args: map[string]any{"command": "uniq-nosource-cmd"}, SourceIndex: 10, HasSource: true},
+		{Kind: KindToolResult, Name: "bash", IsError: true, HasExit: true, ExitCode: 1, Text: "boom", SourceIndex: 11, HasSource: true},
+		{Kind: KindToolCall, Name: "bash", Args: map[string]any{"command": "uniq-nosource-cmd"}, SourceIndex: 12, HasSource: false},
+		{Kind: KindToolResult, Name: "bash", IsError: true, HasExit: true, ExitCode: 1, Text: "boom", SourceIndex: 13, HasSource: false},
+	}
+	got := ExtractFailedCommands(blocks)
+	if len(got) != 1 {
+		t.Fatalf("ExtractFailedCommands = %#v, want exactly one deduped entry", got)
+	}
+	if got[0] != "[exit 1]: uniq-nosource-cmd" {
+		t.Fatalf("ExtractFailedCommands[0] = %q, want no leading space and no source reference", got[0])
 	}
 }
 

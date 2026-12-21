@@ -18,9 +18,8 @@ const (
 	// userMessagesKept is user-messages.ts USER_MESSAGES_KEPT: how many of the
 	// newest messages [User Messages] keeps.
 	userMessagesKept = 15
-	// OriginalTaskMaxChars caps [Original Task] in UTF-16 code units (~600-800
-	// tokens), keeping the anchor small enough for 128k windows.
-	OriginalTaskMaxChars = 2400
+	// OriginalTaskMaxChars caps [Original Task] in UTF-16 code units.
+	OriginalTaskMaxChars = 4800
 )
 
 // toolInjectedTagRe matches synthetic non-user tool/peer wrappers that are not
@@ -285,9 +284,9 @@ func formatOriginalTask(rest string, skills []string, block NormalizedBlock) []s
 	}
 	if truncated {
 		if indexText != "" {
-			out = append(out, "… (truncated at 2400 chars; call vcc_recall with after_compact:true or expand:["+indexText+"] for full task)")
+			out = append(out, "… (truncated at "+jsNumberString(float64(OriginalTaskMaxChars))+" chars; call vcc_recall with after_compact:true or expand:["+indexText+"] for full task)")
 		} else {
-			out = append(out, "… (truncated at 2400 chars; call vcc_recall with after_compact:true for full task)")
+			out = append(out, "… (truncated at "+jsNumberString(float64(OriginalTaskMaxChars))+" chars; call vcc_recall with after_compact:true for full task)")
 		}
 	}
 	return out

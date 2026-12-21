@@ -49,10 +49,18 @@ type NormalizedBlock struct {
 	// Command and Output are a bash block's command and captured output.
 	Command string
 	Output  string
-	// ExitCode is a bash block's exit status; HasExit is TS's
-	// `exitCode != null` (the field is `number | undefined`).
+	// ExitCode is a bash block's exit status, or a tool result's
+	// details.exitCode; HasExit is TS's `exitCode != null` (the field is
+	// `number | undefined`).
 	ExitCode int
 	HasExit  bool
+	// ToolCallID is a tool call's id or a tool result's toolCallId, used to
+	// pair a command call with its result.
+	ToolCallID string
+	// IsError is a tool result's isError flag.
+	IsError bool
+	// Cancelled is a bash block's cancelled flag.
+	Cancelled bool
 
 	// SourceIndex is the session-global `#N` index; HasSource is TS's
 	// `sourceIndex != null`.
@@ -111,6 +119,9 @@ type SectionData struct {
 	// TrackedCommands is populated only when settings.trackCommands is
 	// non-empty (see settings.go).
 	TrackedCommands []string
+	// FailedCommands is the newest failed / non-zero command directory,
+	// never including stdout bodies (see failedCommands.go).
+	FailedCommands  []string
 	BriefTranscript string
 }
 

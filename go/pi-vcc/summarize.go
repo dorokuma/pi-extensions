@@ -36,7 +36,7 @@ type RankedCompileInput struct {
 // A section missing here is dropped on merge, e.g. [Session Goal] or
 // [Early Session Requests] from an older version.
 var headerNames = []string{
-	"Original Task", "Files And Changes", "Commits", "Tracked Commands", "User Messages",
+	"Original Task", "Files And Changes", "Commits", "Tracked Commands", "Failed Commands", "User Messages",
 }
 
 // summarySeparator is summarize.ts SEPARATOR.
@@ -196,6 +196,16 @@ func mergeHeaderSection(header, prev, fresh string) string {
 	}
 	if header == "Tracked Commands" {
 		return mergeTrackedCommandLines(prev, fresh)
+	}
+	if header == "Failed Commands" {
+		merged := dedupFailedCommands(append(append(make([]string, 0, len(cleanItemLines(prev))+len(cleanItemLines(fresh))), cleanItemLines(prev)...), cleanItemLines(fresh)...))
+		if len(merged) > FailedCommandsCap {
+			merged = merged[len(merged)-FailedCommandsCap:]
+		}
+		if len(merged) == 0 {
+			return ""
+		}
+		return "[" + header + "]\n" + strings.Join(merged, "\n")
 	}
 
 	prevLines := cleanItemLines(prev)
