@@ -111,17 +111,36 @@ func normalizeOne(msg map[string]any, msgPos int, msgIndex int, hasIndex bool, n
 			block.ExitCode = exit
 			block.HasExit = true
 		}
+		if cancelled, _ := msg["cancelled"].(bool); cancelled {
+			block.Cancelled = true
+		}
 		return []NormalizedBlock{block}
 
 	case "toolResult":
 		toolName, _ := msg["toolName"].(string)
-		return []NormalizedBlock{{
+		block := NormalizedBlock{
 			Kind:        KindToolResult,
 			Name:        toolName,
 			Text:        Sanitize(TextOf(msg["content"])),
 			SourceIndex: msgIndex,
 			HasSource:   hasIndex,
-		}}
+		}
+		if id, _ := msg["toolCallId"].(string); id != "" {
+			block.ToolCallID = id
+		}
+		if isError, _ := msg["isError"].(bool); isError {
+			block.IsError = true
+		}
+		if details, _ := msg["details"].(map[string]any); details != nil {
+			if code, hasCode := exitCodeField(details, "exitCode"); hasCode {
+				block.ExitCode = code
+				block.HasExit = true
+			}
+		}
+		if nested := NestedCallsOf(msg); len(nested) > 0 {
+			block.Nested = nested
+		}
+		return []NormalizedBlock{block}
 
 	case "assistant":
 		content, present := msg["content"]
@@ -159,14 +178,18 @@ func normalizeOne(msg map[string]any, msgPos int, msgIndex int, hasIndex bool, n
 				name, _ := part["name"].(string)
 				args, _ := part["arguments"].(map[string]any)
 				nested := nestedByPart[callPartKey{msgIdx: msgPos, partIdx: partIdx}]
-				blocks = append(blocks, NormalizedBlock{
+				block := NormalizedBlock{
 					Kind:        KindToolCall,
 					Name:        name,
 					Args:        args,
 					SourceIndex: msgIndex,
 					HasSource:   hasIndex,
 					Nested:      nested,
-				})
+				}
+				if id, _ := part["id"].(string); id != "" {
+					block.ToolCallID = id
+				}
+				blocks = append(blocks, block)
 			}
 		}
 		return blocks

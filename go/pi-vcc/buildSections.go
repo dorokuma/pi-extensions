@@ -60,6 +60,7 @@ func BuildSections(input BuildSectionsInput) SectionData {
 		Commits:         FormatCommits(ExtractCommits(input.Blocks), 8),
 		UserMessages:    KeepNewestUserMessages(ExtractUserMessages(input.Blocks)),
 		TrackedCommands: FormatTrackedCommands(ExtractTrackedCommands(input.Blocks, input.TrackCommands)),
+		FailedCommands:  ExtractFailedCommands(input.Blocks),
 		BriefTranscript: StringifyBrief(BuildBriefSections(briefBlocks)),
 	}
 }

@@ -185,6 +185,7 @@ func FormatSummary(data SectionData, options FormatSummaryOptions) string {
 		section("Files And Changes", data.FilesAndChanges),
 		section("Commits", data.Commits),
 		section("Tracked Commands", data.TrackedCommands),
+		section("Failed Commands", data.FailedCommands),
 		section("User Messages", data.UserMessages),
 	} {
 		if part != "" {

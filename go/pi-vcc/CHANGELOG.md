@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-21
+
+补全第一层、少即是多：把确定性高价值信息直接落进压缩摘要，不新增工具、不做硬拦截。
+
+### Changed
+
+- **`[Original Task]` 上限放宽至 4800 字符**：`OriginalTaskMaxChars` 2400 → 4800，截断提示同步改为动态引用该上限。配合 v0.3.1 的 `PROJECT CONSTRAINTS` 折叠，真实任务书（含 `完成标准`）可在摘要中全文直出。
+- **新增 `[Failed Commands]` 失败命令目录**：压缩摘要在 `Tracked Commands` 之后、`User Messages` 之前新增失败命令单行目录（上限 8 条、单条 120 B UTF-8 截断、绝不含 stdout 正文），覆盖 bash 非零/取消、命令型工具调用的失败配对结果（`isError`/非零退出码/末行退出码口径与 `after_compact` 一致）与 `nestedCalls` 错误；级联压缩合并时按命令去重保留最新 8 条。无失败时不生成该节，输出与旧版逐字节一致。
+
 ## [0.3.1] - 2026-12-20
 
 针对近 3 天生产统计的两项明确痛点：14/14 次 `[Original Task]` 被注入的 `PROJECT CONSTRAINTS` 区块挤占截断；12/12 次 `after_compact` 首条任务在 3200 B 截断，导致约 50% 会话紧接着补调 `expand:[1]`。
@@ -82,7 +91,8 @@
 - 上游尚未合并的 PR（`#41`、`#61`、`#62`、`#65`、`#66`）未包含在本版本中。
 - 中文/CJK 短句词数统计采用近似算法，极少数两字短句与 `Intl.Segmenter` 存在分歧；工具参数名按字典序输出。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.1...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.2...HEAD
+[0.3.2]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.1...go/pi-vcc/v0.3.2
 [0.3.1]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.0...go/pi-vcc/v0.3.1
 [0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.2.0...go/pi-vcc/v0.3.0
 [0.2.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.1.0...go/pi-vcc/v0.2.0
