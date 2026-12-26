@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-26
+
+### Fixed
+
+- **外部编辑器启动安全加固与 UTF-8 / 宽度边界修复**（`fdafeff`）：`splitEditorCommand` 支持引号解析，移除 Windows `cmd /C` shell 拼接调用，拦截融合/非 TTY 环境下拉起外部编辑器；`TextEditor` 的 `moveUp`/`moveDown` 对齐 UTF-8 rune 边界；RPC 预览截断改为 rune 安全，边框盒子填充按 `visibleWidth` 对齐。
+
 ## [0.1.1] - 2026-12-20
 
 ### Fixed
@@ -23,6 +29,7 @@
 
 - 合入 `2.16.0` `view/transcript.ts` 回放兼容与宽度保护：新增 `recordedQuestions` 解码双层 JSON 编码参数并容错非数组/非对象元素；`widthLines.Render` 统一按终端宽度截断每一行输出，防止超宽行导致 TUI 异常。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.1...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.2...HEAD
+[0.1.2]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.1...go/rpiv-ask-user-question/v0.1.2
 [0.1.1]: https://github.com/dorokuma/pi-extensions/compare/go/rpiv-ask-user-question/v0.1.0...go/rpiv-ask-user-question/v0.1.1
 [0.1.0]: https://github.com/dorokuma/pi-extensions/releases/tag/go/rpiv-ask-user-question/v0.1.0

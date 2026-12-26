@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-26
+
+### Security
+
+- **Hardened interpreter & env unwrapping in `identity.go`** (`fdafeff`): unwrap `env` and leading `KEY=VAL` assignments before interpreter checks in `isAgyTokens` / `isPiPigTokens`, add per-family (`node`/`python`/`sh`/`bash`) flag tables, and support bounded recursive multi-layer interpreter penetration.
+
+### Fixed
+
+- **Reduced temp file churn in `cmd/jev-mcp` concurrency tests** (`fdafeff`): replaced O(N) per-round marker files with O(1) per-writer counter files in `TestWriteFileAtomicConcurrent`.
+
 ## [0.5.3] - 2026-12-10
 
 ### Changed

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-26
+
+### Fixed
+
+- **分页乘法溢出防护与调试快照权限收紧**（`fdafeff`）：在 `FormatTouchedOutput` / `runTouched` 中先将 `currentPage` 钳制至 `totalPages` 再执行分页乘法，消除 `int64` 溢出 panic；调试快照迁移至 `0700` 用户私有目录并采用 `0600` 原子写入。
+
 ## [0.3.2] - 2026-12-21
 
 补全第一层、少即是多：把确定性高价值信息直接落进压缩摘要，不新增工具、不做硬拦截。
@@ -91,7 +97,8 @@
 - 上游尚未合并的 PR（`#41`、`#61`、`#62`、`#65`、`#66`）未包含在本版本中。
 - 中文/CJK 短句词数统计采用近似算法，极少数两字短句与 `Intl.Segmenter` 存在分歧；工具参数名按字典序输出。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.2...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.3...HEAD
+[0.3.3]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.2...go/pi-vcc/v0.3.3
 [0.3.2]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.1...go/pi-vcc/v0.3.2
 [0.3.1]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.0...go/pi-vcc/v0.3.1
 [0.3.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.2.0...go/pi-vcc/v0.3.0
