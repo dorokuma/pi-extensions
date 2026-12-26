@@ -78,6 +78,22 @@ func leadingDigits(token string) string {
 	return token[:end]
 }
 
+// truncateRunes clips s to at most maxRunes Unicode runes without splitting
+// multi-byte UTF-8 sequences.
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
 // buildPreviewBlock mirrors buildPreviewBlock: previews folded into the select
 // title, since RPC has no side-by-side pane.
 func buildPreviewBlock(question QuestionData) string {
@@ -87,9 +103,7 @@ func buildPreviewBlock(question QuestionData) string {
 		if text == "" {
 			continue
 		}
-		if len(text) > MaxPreviewChars {
-			text = text[:MaxPreviewChars]
-		}
+		text = truncateRunes(text, MaxPreviewChars)
 		blocks = append(blocks, "--- "+itoa(i+1)+". "+option.Label+" preview ---\n"+text)
 	}
 	if len(blocks) == 0 {

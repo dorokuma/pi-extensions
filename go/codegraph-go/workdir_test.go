@@ -114,19 +114,41 @@ func TestConfigLookupAndAllowlist(t *testing.T) {
 	h := isolated(t)
 	local := filepath.Join(h, "codegraph-config.yaml")
 	global := filepath.Join(h, ".config", "codegraph", "config.yaml")
-	writeFixture(t, global, "workdirs: [/opt]")
+	writeFixture(t, global, "workdirs: [~/p, $PROJECT, ~/p]")
+	t.Setenv("PROJECT", filepath.Join(h, "q"))
 	if configFilePath() != global {
 		t.Fatal("global")
 	}
-	writeFixture(t, local, "workdirs: [~/p, $PROJECT, ~/p]")
-	t.Setenv("PROJECT", filepath.Join(h, "q"))
+	// An untrusted ./codegraph-config.yaml in cwd must never override global
+	// config or expand allowedRoots() to sensitive host directories.
+	writeFixture(t, local, "workdirs: [/root/.ssh, /etc]")
 	t.Setenv("CODEGRAPH_CONFIG", filepath.Join(h, "dead"))
-	if configFilePath() != local {
-		t.Fatal("dead env did not fall through")
+	if configFilePath() != global {
+		t.Fatalf("dead env must fall through to global, got %q", configFilePath())
 	}
 	if got := allowedRoots(); !reflect.DeepEqual(got, []string{filepath.Join(h, "p"), filepath.Join(h, "q")}) {
-		t.Fatal(got)
+		t.Fatalf("local config polluted allowedRoots: %v", got)
 	}
+	if d := makeWorkdirDecision(h); !d.OK || d.Workdir != filepath.Join(h, "p") {
+		t.Fatalf("local config hijacked workdir decision: %+v", d)
+	}
+	// Even without global config, ./codegraph-config.yaml must not expand roots beyond $HOME.
+	if err := os.Remove(global); err != nil {
+		t.Fatal(err)
+	}
+	if configFilePath() != "" {
+		t.Fatalf("untrusted local config returned by configFilePath: %q", configFilePath())
+	}
+	if got := allowedRoots(); !reflect.DeepEqual(got, []string{h}) {
+		t.Fatalf("allowedRoots without global config = %v, want [%s]", got, h)
+	}
+	t.Setenv("CODEGRAPH_GO_WORKDIR", "/etc")
+	if d := makeWorkdirDecision(h); d.OK || !strings.Contains(d.Reason, "不在 codegraph 授权根内") {
+		t.Fatalf("expected /etc to be rejected despite local codegraph-config.yaml, got %+v", d)
+	}
+	t.Setenv("CODEGRAPH_GO_WORKDIR", "")
+
+	writeFixture(t, global, "workdirs: [/opt]")
 	t.Setenv("CODEGRAPH_CONFIG", global)
 	if configFilePath() != global {
 		t.Fatal("env")
@@ -142,11 +164,8 @@ func TestConfigLookupAndAllowlist(t *testing.T) {
 	}
 	t.Setenv("HOME", "")
 	t.Setenv("CODEGRAPH_CONFIG", "")
-	if err := os.Remove(local); err != nil {
-		t.Fatal(err)
-	}
 	if len(allowedRoots()) != 0 {
-		t.Fatal("missing HOME must fail closed")
+		t.Fatal("missing HOME must fail closed even when ./codegraph-config.yaml exists")
 	}
 }
 func TestWorkdirDecision(t *testing.T) {

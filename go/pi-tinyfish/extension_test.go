@@ -600,3 +600,45 @@ func TestRenderCallChineseUTF8Truncation(t *testing.T) {
 		t.Fatalf("expected line to end with '...', got: %s", line)
 	}
 }
+
+func TestValidationErrorsSetIsErrorTrue(t *testing.T) {
+	raw, err := executeSearch(sdk.Context{}, map[string]any{"query": "   "})
+	if err != nil {
+		t.Fatalf("executeSearch error: %v", err)
+	}
+	res := raw.(sdk.ToolResult)
+	if !res.IsError {
+		t.Fatalf("empty query must set IsError=true: %+v", res)
+	}
+	if !strings.HasPrefix(res.Content, "Error: No query provided.") {
+		t.Fatalf("unexpected content: %q", res.Content)
+	}
+
+	raw, err = executeFetch(sdk.Context{}, map[string]any{})
+	if err != nil {
+		t.Fatalf("executeFetch empty error: %v", err)
+	}
+	res = raw.(sdk.ToolResult)
+	if !res.IsError {
+		t.Fatalf("empty URL must set IsError=true: %+v", res)
+	}
+	if !strings.HasPrefix(res.Content, "Error: No URL provided.") {
+		t.Fatalf("unexpected content: %q", res.Content)
+	}
+
+	many := make([]any, MaxFetchURLs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("https://example.com/%d", i)
+	}
+	raw, err = executeFetch(sdk.Context{}, map[string]any{"urls": many})
+	if err != nil {
+		t.Fatalf("executeFetch too many error: %v", err)
+	}
+	res = raw.(sdk.ToolResult)
+	if !res.IsError {
+		t.Fatalf("exceeding MaxFetchURLs must set IsError=true: %+v", res)
+	}
+	if !strings.HasPrefix(res.Content, "Error: TinyFish Fetch accepts at most") {
+		t.Fatalf("unexpected content: %q", res.Content)
+	}
+}

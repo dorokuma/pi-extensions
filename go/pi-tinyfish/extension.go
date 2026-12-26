@@ -344,7 +344,7 @@ func executeSearch(ctx sdk.Context, params map[string]any) (any, error) {
 	queryRaw, _ := params["query"].(string)
 	query := strings.TrimSpace(queryRaw)
 	if query == "" {
-		return textResult("Error: No query provided.", map[string]any{"error": "No query provided."}), nil
+		return errorResult("Error: No query provided.", map[string]any{"error": "No query provided."}), nil
 	}
 
 	var pagePtr *int
@@ -422,11 +422,11 @@ func executeSearch(ctx sdk.Context, params map[string]any) (any, error) {
 func executeFetch(ctx sdk.Context, params map[string]any) (any, error) {
 	urls := NormalizeUrls(params["url"], params["urls"])
 	if len(urls) == 0 {
-		return textResult("Error: No URL provided.", map[string]any{"error": "No URL provided."}), nil
+		return errorResult("Error: No URL provided.", map[string]any{"error": "No URL provided."}), nil
 	}
 	if len(urls) > MaxFetchURLs {
 		msg := fmt.Sprintf("TinyFish Fetch accepts at most %d URLs per request.", MaxFetchURLs)
-		return textResult(fmt.Sprintf("Error: %s", msg), map[string]any{"error": msg}), nil
+		return errorResult(fmt.Sprintf("Error: %s", msg), map[string]any{"error": msg}), nil
 	}
 
 	format := NormalizeFetchFormat(params["format"])

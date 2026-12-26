@@ -81,7 +81,7 @@ func (a *app) validateTargetFile(dest string) error {
 }
 
 func (a *app) refuseIfNeverWrite(destFile string) error {
-	if isNeverWrite(destFile) {
+	if a.reg.isNeverWrite(destFile) {
 		return a.fail("refusing to write neverWrite target '%s' — managed by herdr binary out of band; this repo NEVER writes it", destFile)
 	}
 	return nil

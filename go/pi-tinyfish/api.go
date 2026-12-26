@@ -53,6 +53,10 @@ const (
 
 	// DefaultRetryFactor is the exponential backoff multiplier (matches p-retry factor = 2).
 	DefaultRetryFactor = 2.0
+
+	// DefaultMaxResponseBodyBytes caps a single HTTP response body to protect
+	// the extension process from OOM on oversized upstream responses (10 MiB).
+	DefaultMaxResponseBodyBytes int64 = 10 * 1024 * 1024
 )
 
 // SearchParams contains the input options for a search query.
@@ -149,16 +153,17 @@ func defaultSleeper(ctx context.Context, d time.Duration) error {
 
 // Client is the direct HTTP client for the TinyFish API.
 type Client struct {
-	baseURL         string
-	apiKey          string
-	userAgent       string
-	timeout         time.Duration
-	maxRetries      int
-	minRetryTimeout time.Duration
-	maxRetryTimeout time.Duration
-	retryFactor     float64
-	httpClient      *http.Client
-	sleeper         SleeperFunc
+	baseURL          string
+	apiKey           string
+	userAgent        string
+	timeout          time.Duration
+	maxRetries       int
+	minRetryTimeout  time.Duration
+	maxRetryTimeout  time.Duration
+	retryFactor      float64
+	httpClient       *http.Client
+	sleeper          SleeperFunc
+	maxResponseBytes int64
 }
 
 // ClientOption configures a Client instance.
@@ -216,20 +221,30 @@ func WithSleeper(sleeper SleeperFunc) ClientOption {
 	}
 }
 
+// WithMaxResponseBodyBytes overrides the maximum HTTP response body size.
+func WithMaxResponseBodyBytes(limit int64) ClientOption {
+	return func(c *Client) {
+		if limit > 0 {
+			c.maxResponseBytes = limit
+		}
+	}
+}
+
 // NewClient creates a new TinyFish HTTP client.
 // If no API key is passed via options, it reads from the TINYFISH_API_KEY environment variable.
 // Returns an error if the API key is missing. The API key is never printed or leaked.
 func NewClient(opts ...ClientOption) (*Client, error) {
 	c := &Client{
-		baseURL:         DefaultBaseURL,
-		userAgent:       DefaultUserAgent,
-		timeout:         DefaultSearchTimeout,
-		maxRetries:      DefaultMaxRetries,
-		minRetryTimeout: DefaultMinRetryTimeout,
-		maxRetryTimeout: DefaultMaxRetryTimeout,
-		retryFactor:     DefaultRetryFactor,
-		httpClient:      &http.Client{},
-		sleeper:         defaultSleeper,
+		baseURL:          DefaultBaseURL,
+		userAgent:        DefaultUserAgent,
+		timeout:          DefaultSearchTimeout,
+		maxRetries:       DefaultMaxRetries,
+		minRetryTimeout:  DefaultMinRetryTimeout,
+		maxRetryTimeout:  DefaultMaxRetryTimeout,
+		retryFactor:      DefaultRetryFactor,
+		httpClient:       &http.Client{},
+		sleeper:          defaultSleeper,
+		maxResponseBytes: DefaultMaxResponseBodyBytes,
 	}
 
 	for _, opt := range opts {
@@ -392,20 +407,36 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body []byte
 			continue
 		}
 
-		respBody, readErr := io.ReadAll(resp.Body)
+		maxBytes := c.maxResponseBytes
+		if maxBytes <= 0 {
+			maxBytes = DefaultMaxResponseBodyBytes
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		_ = resp.Body.Close()
 		if readErr != nil {
+			if errors.Is(readErr, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("Request timed out after %dms", c.timeout.Milliseconds())
+			}
+			if errors.Is(readErr, context.Canceled) || errors.Is(reqCtx.Err(), context.Canceled) {
+				return nil, errors.New("Request aborted")
+			}
 			if attempt == c.maxRetries {
 				return nil, fmt.Errorf("failed to read response body: %w", readErr)
 			}
 			if sleepErr := c.sleeper(reqCtx, backoff); sleepErr != nil {
-				return nil, fmt.Errorf("Request timed out after %dms", c.timeout.Milliseconds())
+				if errors.Is(sleepErr, context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+					return nil, fmt.Errorf("Request timed out after %dms", c.timeout.Milliseconds())
+				}
+				return nil, errors.New("Request aborted")
 			}
 			backoff = time.Duration(float64(backoff) * c.retryFactor)
 			if backoff > c.maxRetryTimeout {
 				backoff = c.maxRetryTimeout
 			}
 			continue
+		}
+		if int64(len(respBody)) > maxBytes {
+			return nil, fmt.Errorf("response body exceeds limit of %d bytes", maxBytes)
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {

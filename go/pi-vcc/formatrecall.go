@@ -31,13 +31,16 @@ func FormatTouchedOutput(touched []TouchedFile, page int, pageSize int, cwd stri
 		return "No file operations found in session history."
 	}
 	ps := pageSize
-	if ps == 0 {
+	if ps <= 0 {
 		ps = TouchedPageSize
 	}
 	totalPages := ceilDiv(len(touched), ps)
 	currentPage := page
 	if currentPage < 1 {
 		currentPage = 1
+	}
+	if currentPage > totalPages {
+		currentPage = totalPages
 	}
 	start := (currentPage - 1) * ps
 	if start > len(touched) {

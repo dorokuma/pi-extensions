@@ -36,8 +36,8 @@ func TestResolveSocketPathDefault(t *testing.T) {
 	t.Setenv("MOSHI_SOCKET_PATH", "")
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	stubRunUserDir(t) // no socket under it
-	if got, want := ResolveSocketPath(), "/tmp/moshi-hook.sock"; got != want {
-		t.Fatalf("ResolveSocketPath = %q, want %q", got, want)
+	if got := ResolveSocketPath(); got != "" {
+		t.Fatalf("ResolveSocketPath without XDG_RUNTIME_DIR or /run/user/<uid> = %q, want empty (no /tmp fallback)", got)
 	}
 }
 
@@ -196,5 +196,85 @@ func TestFlushWithoutWorkReturnsImmediately(t *testing.T) {
 	sender.Flush(5 * time.Second)
 	if elapsed := time.Since(started); elapsed > 100*time.Millisecond {
 		t.Fatalf("empty Flush took %v", elapsed)
+	}
+}
+
+func TestSenderQueueIsBoundedAndDropsOldest(t *testing.T) {
+	gate := make(chan struct{})
+	var mu sync.Mutex
+	var delivered []string
+	sender := newSender(func() string { return "" }, func(env *Envelope, _ string, _ time.Duration) {
+		<-gate
+		mu.Lock()
+		delivered = append(delivered, env.SessionID)
+		mu.Unlock()
+	}, SendTimeout)
+	sender.mu.Lock()
+	sender.maxQueue = 3
+	sender.mu.Unlock()
+
+	// Enqueue 1 in-flight + 5 more into a maxQueue=3 queue -> oldest queued dropped,
+	// newest 3 retained, pending stays exact.
+	sender.Send(&Envelope{SessionID: "in-flight"})
+	// Give worker a moment to pick up "in-flight".
+	for i := 0; i < 50; i++ {
+		sender.mu.Lock()
+		qlen := len(sender.queue)
+		sender.mu.Unlock()
+		if qlen == 0 && sender.Pending() == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	for _, id := range []string{"q1", "q2", "q3", "q4", "q5"} {
+		sender.Send(&Envelope{SessionID: id})
+	}
+
+	sender.mu.Lock()
+	qlen := len(sender.queue)
+	pending := sender.pending
+	sender.mu.Unlock()
+	if qlen > 3 {
+		t.Fatalf("queue grew past bound: len=%d, want <= 3", qlen)
+	}
+	if pending != qlen+1 {
+		t.Fatalf("pending=%d does not match qlen+1 (%d)", pending, qlen+1)
+	}
+
+	close(gate)
+	sender.Flush(2 * time.Second)
+	if sender.Pending() != 0 {
+		t.Fatalf("pending after Flush = %d, want 0", sender.Pending())
+	}
+
+	mu.Lock()
+	got := append([]string(nil), delivered...)
+	mu.Unlock()
+	want := []string{"in-flight", "q3", "q4", "q5"}
+	if len(got) != len(want) {
+		t.Fatalf("delivered = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("delivered = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestVerifySocketPathOwnerRejectsSymlinkAndRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "not-a-sock")
+	if err := os.WriteFile(reg, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if verifySocketPathOwner(reg) {
+		t.Fatal("regular file must be rejected by verifySocketPathOwner")
+	}
+	link := filepath.Join(dir, "link.sock")
+	if err := os.Symlink(reg, link); err != nil {
+		t.Fatal(err)
+	}
+	if verifySocketPathOwner(link) {
+		t.Fatal("symlink must be rejected by verifySocketPathOwner")
 	}
 }

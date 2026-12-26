@@ -3,6 +3,7 @@ package rpivaskuserquestion
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
@@ -1871,4 +1873,102 @@ func TestWireInlineConcurrentPreMountAnswerWithWidthStorm(t *testing.T) {
 		t.Fatal("inline slot leaked after width_change storm")
 	}
 	release()
+}
+
+func TestExternalEditorParsingAndGuards(t *testing.T) {
+	t.Run("splitEditorCommand_quotes_and_consecutive_spaces", func(t *testing.T) {
+		editor, args := splitEditorCommand(`  "/Applications/Visual Studio Code.app/bin/code"   --wait   -r  `)
+		if editor != "/Applications/Visual Studio Code.app/bin/code" {
+			t.Fatalf("editor = %q", editor)
+		}
+		if len(args) != 2 || args[0] != "--wait" || args[1] != "-r" {
+			t.Fatalf("args = %#v, want [--wait -r]", args)
+		}
+
+		editor, args = splitEditorCommand(`vim   -u   'NONE'   -c "set ft=markdown"`)
+		if editor != "vim" || len(args) != 4 || args[0] != "-u" || args[1] != "NONE" || args[2] != "-c" || args[3] != "set ft=markdown" {
+			t.Fatalf("split = (%q, %#v)", editor, args)
+		}
+
+		if editor, args, err := parseEditorCommand(`"unclosed`); err == nil || editor != "" || args != nil {
+			t.Fatalf("expected error on unclosed quote, got (%q, %#v, %v)", editor, args, err)
+		}
+	})
+
+	t.Run("isFusedExtensionProcess_detection", func(t *testing.T) {
+		noEnv := func(string) string { return "" }
+		if !isFusedExtensionProcess(noEnv, func() []string { return nil }) {
+			t.Fatal("expected fused when no PIG_EXT_* vars exist")
+		}
+		subEnv := func(k string) string {
+			if k == "PIG_EXT_SOCKET_RPIV" {
+				return "/tmp/rpiv.sock"
+			}
+			return ""
+		}
+		if isFusedExtensionProcess(subEnv, func() []string { return []string{"PIG_EXT_SOCKET_RPIV=/tmp/rpiv.sock"} }) {
+			t.Fatal("expected non-fused for packed cell member")
+		}
+	})
+
+	t.Run("runEditorProcess_blocks_in_fused_or_non_tty_mode", func(t *testing.T) {
+		// In `go test`, no PIG_EXT_SOCKET is set (fused) and stdio is non-TTY.
+		err := runEditorProcess("true", nil, "/tmp/unused")
+		if !errors.Is(err, errExternalEditorUnsupported) {
+			t.Fatalf("runEditorProcess err = %v, want errExternalEditorUnsupported", err)
+		}
+	})
+}
+
+func TestTextEditorUTF8VerticalNavigation(t *testing.T) {
+	ed := NewTextEditor()
+	ed.SetText("中文测试\nab")
+	// Cursor starts at line 1, col 2 (end of "ab").
+	// Moving up into "中文测试" must align col 2 to byte 0 (not middle of "中").
+	ed.moveUp()
+	if cur := ed.GetCursor(); cur.Line != 0 || cur.Col != 0 {
+		t.Fatalf("cursor after moveUp = %+v, want {Line:0 Col:0}", cur)
+	}
+	ed.Insert("X")
+	if got := ed.GetText(); got != "X中文测试\nab" || !utf8.ValidString(got) {
+		t.Fatalf("after Insert = %q (valid=%v), want valid UTF-8", got, utf8.ValidString(got))
+	}
+
+	// Move down from byte 4 ("X中") into "ab" (len 2) and back up: byte 2 lands in middle of "中" (bytes 1..3),
+	// so it must align to byte 1 (start of "中").
+	ed.SetText("X中文\nab")
+	ed.moveUp()
+	if cur := ed.GetCursor(); cur.Line != 0 || cur.Col != 1 {
+		t.Fatalf("cursor after moveUp into X中文 = %+v, want {Line:0 Col:1}", cur)
+	}
+	ed.Insert("!")
+	if got := ed.GetText(); got != "X!中文\nab" || !utf8.ValidString(got) {
+		t.Fatalf("after Insert at aligned boundary = %q (valid=%v)", got, utf8.ValidString(got))
+	}
+
+	// Test moveDown similarly: line 0 = "abcd" (col 4), line 1 = "一二" (bytes 0..2, 3..5) -> byte 4 aligns to byte 3.
+	ed.SetText("abcd\n一二")
+	ed.cursor = Cursor{Line: 0, Col: 4}
+	ed.moveDown()
+	if cur := ed.GetCursor(); cur.Line != 1 || cur.Col != 3 {
+		t.Fatalf("cursor after moveDown = %+v, want {Line:1 Col:3}", cur)
+	}
+	ed.Insert("|")
+	if got := ed.GetText(); got != "abcd\n一|二" || !utf8.ValidString(got) {
+		t.Fatalf("after moveDown Insert = %q (valid=%v)", got, utf8.ValidString(got))
+	}
+}
+
+func TestBuildPreviewBlockUTF8Truncation(t *testing.T) {
+	preview := strings.Repeat("中", MaxPreviewChars+25)
+	q := twoOptions("H", "Pick?")
+	q.Options[0].Preview = &preview
+	block := buildPreviewBlock(q)
+	if !utf8.ValidString(block) {
+		t.Fatalf("buildPreviewBlock produced invalid UTF-8")
+	}
+	wantSlice := strings.Repeat("中", MaxPreviewChars)
+	if !strings.Contains(block, wantSlice) || strings.Contains(block, strings.Repeat("中", MaxPreviewChars+1)) {
+		t.Fatalf("preview did not truncate to exactly %d runes", MaxPreviewChars)
+	}
 }

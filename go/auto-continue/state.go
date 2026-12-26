@@ -2,6 +2,7 @@ package autocontinue
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -855,7 +856,7 @@ func (s *State) HandleCommand(host Host, args string) error {
 
 	if strings.HasPrefix(cmd, "max ") {
 		number, isNumber := jsNumber(strings.TrimSpace(cmd[4:]))
-		if !isNumber || number < MinAttempts || number > MaxAttemptsLimit {
+		if !isNumber || math.IsNaN(number) || math.IsInf(number, 0) || number < MinAttempts || number > MaxAttemptsLimit {
 			if host != nil {
 				host.Notify(fmt.Sprintf("[%s] max 需要 1–20", LogName), "warning")
 			}

@@ -583,6 +583,30 @@ func (r *runtimeState) handleSessionStart(ctx sdk.Context) {
 	th := sdkThemeFrom(ctx)
 
 	r.mu.Lock()
+	prevUnsub := r.unsubTerminalInput
+	r.unsubTerminalInput = nil
+	r.resetGroupsLocked()
+	r.toolStarts = map[string]int64{}
+	r.toolDurations = map[string]float64{}
+	r.toolCardInvalidate = map[string]func(){}
+	r.interruptedToolCallID = map[string]bool{}
+	r.preparingByIndex = map[int]*preparingTool{}
+	r.activeThinking = nil
+	r.activeThinkingIndex = nil
+	r.activeThinkingBlocks = map[int]string{}
+	r.activeThinkingBlockOrder = nil
+	r.unattachedThinking = []*thinkingEntry{}
+	r.handledTextIndexes = map[int]bool{}
+	r.sealedThinkingIndexes = map[int]bool{}
+	r.pendingTextSeal = false
+	r.pendingTextOrdinal = nil
+	r.lastSealedThinkingEntry = nil
+	r.lastActiveGroup = nil
+	r.lastStreamingComp = nil
+	r.lastChatContainer = nil
+	r.groupAnchors = map[*toolGroupComponent]*groupAnchor{}
+	r.assistantContentCont = map[*container]bool{}
+	r.assistantContentStates = map[*container]*assistantContentState{}
 	r.agentWorkPhase = nil
 	r.currentTheme = th
 	r.activeUIContext = ui
@@ -590,11 +614,17 @@ func (r *runtimeState) handleSessionStart(ctx sdk.Context) {
 	r.ensureChatContainerLocked()
 	r.mu.Unlock()
 
+	if prevUnsub != nil {
+		prevUnsub()
+	}
 	if ui == nil {
 		return
 	}
 	r.applyNativeThinkingSuppression(ui)
-	ui.onTerminalInput(r.handleTerminalInput)
+	unsub := ui.onTerminalInput(r.handleTerminalInput)
+	r.mu.Lock()
+	r.unsubTerminalInput = unsub
+	r.mu.Unlock()
 	ui.setWidgetRenderer("compact-anim", r.renderWidget)
 
 	// L2260-2262: the resumed session's tool timings, plus the ported tree the
@@ -622,9 +652,14 @@ func (r *runtimeState) handleSessionShutdown() {
 	r.closeInspectSelectorModal()
 	r.stopAnimation()
 	r.mu.Lock()
+	prevUnsub := r.unsubTerminalInput
+	r.unsubTerminalInput = nil
 	r.acceptingEvents = false
 	r.capturedTui = nil
 	r.mu.Unlock()
+	if prevUnsub != nil {
+		prevUnsub()
+	}
 }
 
 // handleTerminalInput is the onTerminalInput callback of session_start

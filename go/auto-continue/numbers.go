@@ -87,7 +87,7 @@ func jsStringToNumber(raw string) (float64, bool) {
 		return math.NaN(), false
 	}
 	number, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 		return math.NaN(), false
 	}
 	return number, true

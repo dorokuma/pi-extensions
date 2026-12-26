@@ -547,14 +547,15 @@ func handleEvent(payload *HookPayload, event map[string]any) {
 		SendEnvelope(baseEnvelope(payload, sessionID, "SessionStart"))
 
 	case "SessionEnd":
-		if isChild {
-			return
+		if !isChild {
+			envelope := baseEnvelope(payload, sessionID, "SessionEnd")
+			envelope.Type = "session.closed"
+			envelope.Category = stringPtr("session_ended")
+			envelope.Title = stringPtr(agentDisplayName + " session ended")
+			SendEnvelope(envelope)
 		}
-		envelope := baseEnvelope(payload, sessionID, "SessionEnd")
-		envelope.Type = "session.closed"
-		envelope.Category = stringPtr("session_ended")
-		envelope.Title = stringPtr(agentDisplayName + " session ended")
-		SendEnvelope(envelope)
+		delete(sessions, sessionID)
+		delete(sessionTranscripts, sessionID)
 
 	case "UserPromptSubmit":
 		if isChild {

@@ -237,12 +237,48 @@ func (r *Registry) registeredDestNames() map[string]struct{} {
 	return set
 }
 
-// installableExtensions returns hosted/federated entries filtered against hardNeverWrite by destFile.
-func (r *Registry) installableExtensions() []Extension {
-	deny := make(map[string]struct{}, len(hardNeverWrite))
-	for _, f := range hardNeverWrite {
-		deny[f] = struct{}{}
+// neverWriteSet returns the merged denylist from both the hardcoded defense-in-depth
+// list and the registry's JSON `neverWrite` field. Nil-safe on receiver.
+func (r *Registry) neverWriteSet() map[string]struct{} {
+	size := len(hardNeverWrite)
+	if r != nil {
+		size += len(r.NeverWrite)
 	}
+	deny := make(map[string]struct{}, size)
+	for _, f := range hardNeverWrite {
+		if trimmed := strings.TrimSpace(f); trimmed != "" {
+			deny[trimmed] = struct{}{}
+		}
+	}
+	if r != nil {
+		for _, f := range r.NeverWrite {
+			if trimmed := strings.TrimSpace(f); trimmed != "" {
+				deny[trimmed] = struct{}{}
+			}
+		}
+	}
+	return deny
+}
+
+// isNeverWrite reports whether destFile (or its basename) is protected by either
+// hardNeverWrite or the registry's configured neverWrite list.
+func (r *Registry) isNeverWrite(destFile string) bool {
+	if destFile == "" {
+		return false
+	}
+	deny := r.neverWriteSet()
+	if _, blocked := deny[destFile]; blocked {
+		return true
+	}
+	if _, blocked := deny[filepath.Base(destFile)]; blocked {
+		return true
+	}
+	return false
+}
+
+// installableExtensions returns hosted/federated entries filtered against both
+// hardNeverWrite and r.NeverWrite by destFile.
+func (r *Registry) installableExtensions() []Extension {
 	seen := make(map[string]struct{}, len(r.Extensions))
 	out := make([]Extension, 0, len(r.Extensions))
 	for _, ext := range r.Extensions {
@@ -250,7 +286,7 @@ func (r *Registry) installableExtensions() []Extension {
 		if cat != "hosted" && cat != "federated" {
 			continue
 		}
-		if _, blocked := deny[ext.DestFile]; blocked {
+		if r.isNeverWrite(ext.DestFile) {
 			continue
 		}
 		if _, dup := seen[ext.Name]; dup {
@@ -263,12 +299,7 @@ func (r *Registry) installableExtensions() []Extension {
 }
 
 func isNeverWrite(destFile string) bool {
-	for _, nw := range hardNeverWrite {
-		if destFile == nw {
-			return true
-		}
-	}
-	return false
+	return (*Registry)(nil).isNeverWrite(destFile)
 }
 
 // md5OfRegular computes hex MD5 only on regular non-symlink files (lstat guard prevents FIFO/device hangs).

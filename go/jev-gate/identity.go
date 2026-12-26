@@ -423,26 +423,54 @@ var (
 		"dispatch-agent-go": true,
 		"grok":              true,
 	}
-	// interpreterBases are executable basenames penetrated to find the script
-	// actually being run (node/foo.js, env wrappers, versioned pythons/shells).
-	interpreterBases = map[string]bool{
+	// Per-family interpreter basenames. `env` is deliberately NOT here: it is
+	// unwrapped with GNU env(1) semantics (envCommandTokens / unwrapEnvLoop)
+	// before interpreter classification so `env VAR=1 node ...` never treats
+	// `VAR=1` as a script path.
+	nodeInterpreterBases = map[string]bool{
 		"node": true, "nodejs": true, "bun": true, "deno": true,
+	}
+	pythonInterpreterBases = map[string]bool{
 		"python": true, "python3": true,
-		"sh": true, "bash": true, "env": true,
 	}
-	// inlineTextFlags end the interpreter script-path scan: what follows is
-	// inline text, not a script to classify.
-	inlineTextFlags = map[string]bool{
-		"-e": true, "--eval": true, "-c": true, "--command": true,
-		"-p": true, "--print": true,
+	shellInterpreterBases = map[string]bool{
+		"sh": true, "bash": true,
 	}
-	// flagsWithArgument consume one following token during the interpreter
-	// script-path scan (the flag's own argument, not the script).
-	flagsWithArgument = map[string]bool{
+	// Per-family inline-text flags end the script-path scan because the
+	// following token is inline code/command text rather than a script path.
+	nodeInlineTextFlags = map[string]bool{
+		"-e": true, "--eval": true, "-p": true, "--print": true,
+	}
+	pythonInlineTextFlags = map[string]bool{
+		"-c": true, "--command": true,
+	}
+	shellInlineTextFlags = map[string]bool{
+		"-c": true, "--command": true, "-s": true,
+	}
+	// Per-family flags that consume one following argument token during the
+	// interpreter script-path scan (the flag's value, not the script).
+	nodeFlagsWithArgument = map[string]bool{
 		"-r": true, "--require": true, "--import": true, "--loader": true,
 		"--experimental-loader": true, "--conditions": true, "-C": true,
 		"--input-type": true, "--watch-path": true,
 		"--env-file": true, "--env-file-if-exists": true,
+		"--title": true, "--redirect-warnings": true,
+		"--diagnostic-dir": true, "--heapsnapshot-signal": true,
+		"--max-http-header-size": true, "--openssl-config": true,
+		"--icu-data-dir": true, "--inspect-publish-uid": true,
+		"--cpu-prof-dir": true, "--cpu-prof-name": true, "--cpu-prof-interval": true,
+		"--heap-prof-dir": true, "--heap-prof-name": true, "--heap-prof-interval": true,
+		"--report-dir": true, "--report-directory": true, "--report-filename": true, "--report-signal": true,
+		"--dns-result-order": true, "--trace-event-categories": true, "--trace-event-file-pattern": true,
+		"--v8-pool-size": true, "--es-module-specifier-resolution": true, "--experimental-specifier-resolution": true,
+		"--preload": true, "--cwd": true, "--config": true,
+	}
+	pythonFlagsWithArgument = map[string]bool{
+		"-W": true, "-X": true, "--check-hash-based-pycs": true,
+	}
+	shellFlagsWithArgument = map[string]bool{
+		"-o": true, "+o": true, "-O": true, "+O": true,
+		"--rcfile": true, "--init-file": true,
 	}
 )
 
@@ -525,14 +553,35 @@ func isForbiddenExecutablePath(token string) bool {
 	return forbiddenPathPattern.MatchString(token)
 }
 
-func isInterpreterBase(base string) bool {
+type interpreterFamily int
+
+const (
+	interpreterNone interpreterFamily = iota
+	interpreterNode
+	interpreterPython
+	interpreterShell
+)
+
+const maxTokenUnwrapDepth = 8
+
+func interpreterFamilyOf(base string) interpreterFamily {
 	if base == "" {
-		return false
+		return interpreterNone
 	}
-	if interpreterBases[base] {
-		return true
+	if nodeInterpreterBases[base] {
+		return interpreterNode
 	}
-	return versionedPythonPattern.MatchString(base) || shellVariantPattern.MatchString(base)
+	if pythonInterpreterBases[base] || versionedPythonPattern.MatchString(base) {
+		return interpreterPython
+	}
+	if shellInterpreterBases[base] || shellVariantPattern.MatchString(base) {
+		return interpreterShell
+	}
+	return interpreterNone
+}
+
+func isInterpreterBase(base string) bool {
+	return interpreterFamilyOf(base) != interpreterNone
 }
 
 func isEnvAssignment(token string) bool {
@@ -1015,66 +1064,147 @@ func envSplitString(str string) ([]string, bool) {
 	return args, true
 }
 
-// checkExecutableTokens reports whether the argv resolves — through env
-// wrappers and interpreters — to a forbidden agent/tool runtime.
-func checkExecutableTokens(tokens []string, depth int) bool {
-	if depth > 8 || len(tokens) == 0 {
-		return false
-	}
-	base := argv0Base(tokens)
-
-	if base == "env" {
-		// Unwrap env's options and assignments down to the command it would
-		// exec (F-1/M1/M2): the -a/--argv0 mask value and every other option
-		// argument must never be mistaken for the wrapped executable, and an
-		// env invocation that can never exec (missing option argument,
-		// unknown/ambiguous option, terminal option) resolves to "no
-		// executable" instead of guessing.
-		residual, ok := envCommandTokens(tokens[1:], depth)
-		if !ok || len(residual) == 0 {
-			return false
+// unwrapEnvLoop peels off leading `env` wrappers (honouring GNU options, -S,
+// and KEY=VAL assignments via envCommandTokens) and any leading KEY=VAL
+// assignments. ok=false means an env invocation cannot exec or exceeded depth.
+func unwrapEnvLoop(tokens []string, depth int) ([]string, int, bool) {
+	for len(tokens) > 0 {
+		if argv0Base(tokens) == "env" {
+			if depth > maxTokenUnwrapDepth {
+				return nil, depth, false
+			}
+			residual, ok := envCommandTokens(tokens[1:], depth)
+			if !ok || len(residual) == 0 {
+				return nil, depth, false
+			}
+			tokens = residual
+			depth++
+			continue
 		}
-		return checkExecutableTokens(residual, depth+1)
+		if isEnvAssignment(tokens[0]) {
+			tokens = tokens[1:]
+			continue
+		}
+		return tokens, depth, true
 	}
+	return nil, depth, false
+}
 
-	if !isInterpreterBase(base) {
-		return isForbiddenExecutablePath(tokens[0])
-	}
-
-	// An interpreter: scan forward for the first script-path token.
+// unwrapInterpreterTail advances past an interpreter's flags to the script (or
+// Python -m module) it executes. Family-specific flag tables ensure node,
+// python, and shell argument-consuming and inline-text flags are handled
+// accurately. When isModule is true, tail holds the single module name and must
+// not be unwrapped further as an executable.
+func unwrapInterpreterTail(tokens []string, family interpreterFamily) (tail []string, isModule bool, ok bool) {
+	base := argv0Base(tokens)
 	for index := 1; index < len(tokens); index++ {
 		token := tokens[index]
 		if token == "--" {
 			if index+1 < len(tokens) {
-				return isForbiddenExecutablePath(tokens[index+1])
+				return tokens[index+1:], false, true
 			}
-			return false
+			return nil, false, false
 		}
-		if isModuleFlagToken(token) {
-			if index+1 < len(tokens) {
-				return isForbiddenExecutablePath(tokens[index+1])
+		switch family {
+		case interpreterNode:
+			if nodeInlineTextFlags[token] ||
+				strings.HasPrefix(token, "--eval=") || strings.HasPrefix(token, "--print=") ||
+				strings.HasPrefix(token, "-e=") || strings.HasPrefix(token, "-p=") {
+				return nil, false, false
 			}
+			if nodeFlagsWithArgument[token] || (base == "bun" && token == "-c") {
+				index++
+				continue
+			}
+			if strings.HasPrefix(token, "-") {
+				continue
+			}
+			return tokens[index:], false, true
+		case interpreterPython:
+			if isModuleFlagToken(token) {
+				if index+1 < len(tokens) {
+					return []string{tokens[index+1]}, true, true
+				}
+				return nil, false, false
+			}
+			if value, hasMod := moduleValueFromToken(token); hasMod {
+				return []string{value}, true, true
+			}
+			if pythonInlineTextFlags[token] ||
+				strings.HasPrefix(token, "-c") || strings.HasPrefix(token, "--command=") {
+				return nil, false, false
+			}
+			if pythonFlagsWithArgument[token] {
+				index++
+				continue
+			}
+			if strings.HasPrefix(token, "-") {
+				continue
+			}
+			return tokens[index:], false, true
+		case interpreterShell:
+			if shellInlineTextFlags[token] || strings.HasPrefix(token, "--command=") {
+				return nil, false, false
+			}
+			if shellFlagsWithArgument[token] {
+				index++
+				continue
+			}
+			if strings.HasPrefix(token, "--") {
+				continue
+			}
+			if (strings.HasPrefix(token, "-") || strings.HasPrefix(token, "+")) && len(token) > 1 {
+				cluster := token[1:]
+				if strings.HasPrefix(token, "-") && strings.ContainsAny(cluster, "cs") {
+					return nil, false, false
+				}
+				last := cluster[len(cluster)-1]
+				if last == 'o' || last == 'O' {
+					index++
+				}
+				continue
+			}
+			return tokens[index:], false, true
+		}
+	}
+	return nil, false, false
+}
+
+// matchExecutableTokens resolves argv through env wrappers, leading KEY=VAL
+// assignments, and nested interpreters (bounded by maxTokenUnwrapDepth),
+// returning true if any unwrapped executable or script/module satisfies match.
+func matchExecutableTokens(tokens []string, match func(string) bool, depth int) bool {
+	for depth <= maxTokenUnwrapDepth && len(tokens) > 0 {
+		unwrapped, nextDepth, ok := unwrapEnvLoop(tokens, depth)
+		if !ok || len(unwrapped) == 0 {
 			return false
 		}
-		if value, ok := moduleValueFromToken(token); ok {
-			return isForbiddenExecutablePath(value)
+		tokens = unwrapped
+		depth = nextDepth
+		if match(tokens[0]) {
+			return true
 		}
-		if inlineTextFlags[token] {
+		family := interpreterFamilyOf(argv0Base(tokens))
+		if family == interpreterNone {
 			return false
 		}
-		if flagsWithArgument[token] {
-			index++
-			continue
+		tail, isModule, ok := unwrapInterpreterTail(tokens, family)
+		if !ok || len(tail) == 0 {
+			return false
 		}
-		if strings.HasPrefix(token, "--") && strings.Contains(token, "=") {
-			continue
+		if isModule {
+			return match(tail[0])
 		}
-		if strings.HasPrefix(token, "-") {
-			continue
-		}
-		return isForbiddenExecutablePath(token)
+		tokens = tail
+		depth++
 	}
 	return false
+}
+
+// checkExecutableTokens reports whether the argv resolves — through env
+// wrappers and interpreters — to a forbidden agent/tool runtime.
+func checkExecutableTokens(tokens []string, depth int) bool {
+	return matchExecutableTokens(tokens, isForbiddenExecutablePath, depth)
 }
 
 // executableTokenOf unwraps env wrappers (KEY=VAL, flags, -S/--split-string,
@@ -1083,18 +1213,11 @@ func checkExecutableTokens(tokens []string, depth int) bool {
 // mask, abbreviations and no-exec shapes can never drift apart: an env
 // invocation that cannot exec resolves to "".
 func executableTokenOf(tokens []string, depth int) string {
-	if depth > 8 || len(tokens) == 0 {
+	unwrapped, _, ok := unwrapEnvLoop(tokens, depth)
+	if !ok || len(unwrapped) == 0 {
 		return ""
 	}
-	base := argv0Base(tokens)
-	if base == "env" {
-		residual, ok := envCommandTokens(tokens[1:], depth)
-		if !ok || len(residual) == 0 {
-			return ""
-		}
-		return executableTokenOf(residual, depth+1)
-	}
-	return tokens[0]
+	return unwrapped[0]
 }
 
 // isForbiddenTokens reports whether tokens run a forbidden agent/tool runtime
@@ -1120,54 +1243,10 @@ func isAgyExecutableToken(token string) bool {
 	return agyPathPattern.MatchString(token)
 }
 
-// isAgyTokens reports whether tokens run agy/antigravity (directly, env-wrapped
-// or interpreter-wrapped). The interpreter branch honours the same flag table
-// as checkExecutableTokens: "--" and -m/--module take their following token,
-// inline-text flags (-c/-e/-p ...) end the script scan so `bash -c "agy"` can
-// never pass off its command string as the agy host, and flags that consume an
-// argument skip that argument.
+// isAgyTokens reports whether tokens run agy/antigravity (directly, env-wrapped,
+// or through one or more interpreter layers).
 func isAgyTokens(tokens []string) bool {
-	if len(tokens) == 0 {
-		return false
-	}
-	if isAgyExecutableToken(executableTokenOf(tokens, 0)) {
-		return true
-	}
-	if isInterpreterBase(argv0Base(tokens)) {
-		for index := 1; index < len(tokens); index++ {
-			token := tokens[index]
-			if token == "--" {
-				if index+1 < len(tokens) {
-					return isAgyExecutableToken(tokens[index+1])
-				}
-				return false
-			}
-			if isModuleFlagToken(token) {
-				if index+1 < len(tokens) {
-					return isAgyExecutableToken(tokens[index+1])
-				}
-				return false
-			}
-			if value, ok := moduleValueFromToken(token); ok {
-				return isAgyExecutableToken(value)
-			}
-			if inlineTextFlags[token] {
-				return false
-			}
-			if flagsWithArgument[token] {
-				index++
-				continue
-			}
-			if strings.HasPrefix(token, "--") && strings.Contains(token, "=") {
-				continue
-			}
-			if strings.HasPrefix(token, "-") {
-				continue
-			}
-			return isAgyExecutableToken(token)
-		}
-	}
-	return false
+	return matchExecutableTokens(tokens, isAgyExecutableToken, 0)
 }
 
 // tokensOf prefers a hop's \0-separated Argv and falls back to the
@@ -2705,56 +2784,11 @@ func resolveMCPHostTopology(chain []AncestorProcess, shellIndex int, termID stri
 	return false, fmt.Sprintf("S1-S4 hold: terminal=%s shell_pid=%d hop=%d host_layers=%d", termID, shellPID, shellIndex, hostLayers)
 }
 
-// isPiPigTokens reports whether tokens run pi or pig (directly or
-// env/interpreter-wrapped) — the host-runtime half the MCP mode counts apart
-// from agy/antigravity.
+// isPiPigTokens reports whether tokens run pi or pig (directly, env-wrapped, or
+// through one or more interpreter layers) — the host-runtime half the MCP mode
+// counts apart from agy/antigravity.
 func isPiPigTokens(tokens []string) bool {
-	if len(tokens) == 0 {
-		return false
-	}
-	executable := executableTokenOf(tokens, 0)
-	base := executable
-	if slash := strings.LastIndex(executable, "/"); slash >= 0 {
-		base = executable[slash+1:]
-	}
-	if base == "pi" || base == "pig" {
-		return true
-	}
-	if isInterpreterBase(argv0Base(tokens)) {
-		for index := 1; index < len(tokens); index++ {
-			token := tokens[index]
-			if token == "--" {
-				if index+1 < len(tokens) {
-					return isPiPigOrAgentRuntimeToken(tokens[index+1])
-				}
-				return false
-			}
-			if isModuleFlagToken(token) {
-				if index+1 < len(tokens) {
-					return isPiPigOrAgentRuntimeToken(tokens[index+1])
-				}
-				return false
-			}
-			if value, ok := moduleValueFromToken(token); ok {
-				return isPiPigOrAgentRuntimeToken(value)
-			}
-			if inlineTextFlags[token] {
-				return false
-			}
-			if flagsWithArgument[token] {
-				index++
-				continue
-			}
-			if strings.HasPrefix(token, "--") && strings.Contains(token, "=") {
-				continue
-			}
-			if strings.HasPrefix(token, "-") {
-				continue
-			}
-			return isPiPigOrAgentRuntimeToken(token)
-		}
-	}
-	return agentRuntimePattern.MatchString(executable)
+	return matchExecutableTokens(tokens, isPiPigOrAgentRuntimeToken, 0)
 }
 
 // isPiPigOrAgentRuntimeToken reports whether a script-path token names pi/pig

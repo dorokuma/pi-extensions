@@ -8,6 +8,7 @@ use (
 	./cache-stats
 	./codegraph-go
 	./deliver-report
+	./examples/hello
 	./tool-guard
 	./jev-gate
 	./jev-gate/cmd/jev-mcp

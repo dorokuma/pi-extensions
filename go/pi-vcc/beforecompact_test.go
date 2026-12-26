@@ -2,6 +2,7 @@ package pivcc
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -626,4 +627,75 @@ func TestSummarizerInputMessage(t *testing.T) {
 	if got := summarizerInputMessage(map[string]any{"role": "user", "content": "hi"}, converted); got["injected"] != nil {
 		t.Fatalf("an ordinary message was marked: %#v", got)
 	}
+}
+
+func TestDebugSnapshotSecurityAndPath(t *testing.T) {
+	t.Run("prefers_XDG_RUNTIME_DIR_and_never_tmp_fixed", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		t.Setenv("PIG_HOME", "")
+		got := debugSnapshotPath()
+		want := filepath.Join(xdg, "pi-vcc", "debug.json")
+		if got != want {
+			t.Fatalf("debugSnapshotPath() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls_back_to_pig_cache_dir", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("XDG_RUNTIME_DIR", "")
+		t.Setenv("PIG_HOME", "")
+		t.Setenv("HOME", home)
+		got := debugSnapshotPath()
+		want := filepath.Join(home, ".pig", "cache", "pi-vcc", "debug.json")
+		if got != want {
+			t.Fatalf("debugSnapshotPath() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("writes_0600_in_0700_dir_and_does_not_follow_target_symlink", func(t *testing.T) {
+		base := t.TempDir()
+		dir := filepath.Join(base, "private-vcc")
+		path := filepath.Join(dir, "debug.json")
+
+		WriteDebugSnapshot(path, true, map[string]any{"secret": "preview"})
+
+		dirInfo, err := os.Stat(dir)
+		if err != nil {
+			t.Fatalf("stat dir: %v", err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm&0o077 != 0 {
+			t.Fatalf("dir perm = %04o, want 0700 (no group/other access)", perm)
+		}
+		fileInfo, err := os.Lstat(path)
+		if err != nil {
+			t.Fatalf("stat snapshot: %v", err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("file perm = %04o, want 0600", perm)
+		}
+
+		// Pre-planted target symlink must be atomically replaced, never followed.
+		victim := filepath.Join(base, "victim.txt")
+		if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, path); err != nil {
+			t.Fatal(err)
+		}
+		WriteDebugSnapshot(path, true, map[string]any{"secret": "overwritten"})
+		victimData, err := os.ReadFile(victim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(victimData) != "untouched" {
+			t.Fatalf("symlink victim was clobbered: %q", string(victimData))
+		}
+		if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("target symlink was not atomically replaced: err=%v mode=%v", err, fi.Mode())
+		}
+	})
 }

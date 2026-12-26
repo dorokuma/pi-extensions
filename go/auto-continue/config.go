@@ -90,8 +90,10 @@ func ParsePersist(raw string) (Persist, bool) {
 	return out, true
 }
 
-// loadPersist mirrors TS loadPersist (auto-continue.ts:577): on any failure the
-// defaults are written back and returned.
+// loadPersist loads the persisted preference file. Only when the file does not
+// exist (os.IsNotExist) does it initialize the default file on disk; parse
+// failures or transient read errors return DefaultPersist() in memory without
+// overwriting user settings on disk.
 func loadPersist(path string) Persist {
 	if path == "" {
 		return DefaultPersist()
@@ -101,24 +103,57 @@ func loadPersist(path string) Persist {
 		if parsed, ok := ParsePersist(string(raw)); ok {
 			return parsed
 		}
+		return DefaultPersist()
 	}
 	fallback := DefaultPersist()
-	savePersist(path, fallback)
+	if os.IsNotExist(err) {
+		savePersist(path, fallback)
+	}
 	return fallback
 }
 
-// savePersist mirrors TS savePersist (auto-continue.ts:593-597):
-// `${JSON.stringify(state, null, 2)}\n`.
+// savePersist atomically writes `${JSON.stringify(state, null, 2)}\n` via a
+// same-directory temp file and os.Rename so concurrent readers never observe
+// truncated JSON.
 func savePersist(path string, state Persist) {
 	if path == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
 	body, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, append(body, '\n'), 0o644)
+	data := append(body, '\n')
+	tmp, err := os.CreateTemp(dir, ".auto-continue-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return
+	}
+	cleanup = false
 }
 
 // envEnabledOverride mirrors TS envEnabledOverride (auto-continue.ts:599-606).

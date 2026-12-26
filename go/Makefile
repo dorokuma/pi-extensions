@@ -11,7 +11,7 @@ PIG_ISOLATED_DIR ?= $(PIG_HOME_DIR)/agent
 # were removed entirely with their archival cleanup; herdr-agent-state was
 # removed entirely with the classic herdr retirement — neither is listed here.)
 RETIRED_COMPONENTS := moshi-hooks
-ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod)))
+ALL_COMPONENTS := $(filter-out pigsdk,$(patsubst %/go.mod,%,$(wildcard */go.mod */cmd/*/go.mod examples/*/go.mod)))
 COMPONENTS := $(filter-out $(RETIRED_COMPONENTS),$(ALL_COMPONENTS))
 ACTIVE_TOP_COMPONENTS := $(filter-out pigsdk $(RETIRED_COMPONENTS),$(patsubst %/go.mod,%,$(wildcard */go.mod)))
 # Exclude pigsdk/% (staged PiG SDK itself) and jev-gate/cmd/jev-mcp/go.mod

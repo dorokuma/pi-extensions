@@ -3,6 +3,7 @@ package pivcc
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
@@ -785,17 +786,51 @@ func ReasonMessage(reason OwnCutCancelReason) string {
 	return reasonMessages[reason]
 }
 
-// WriteDebugSnapshot is before-compact.ts dbg(): write the debug JSON when the
-// setting is on. It never fails the caller.
+// WriteDebugSnapshot writes the debug JSON atomically with 0600 permissions
+// inside a 0700 directory when enabled. It never fails the caller and refuses
+// to follow a symlinked parent directory.
 func WriteDebugSnapshot(path string, enabled bool, data any) {
-	if !enabled {
+	if !enabled || strings.TrimSpace(path) == "" {
 		return
 	}
 	encoded, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, encoded, 0o644)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".pi-vcc-debug-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return
+	}
+	cleanup = false
 }
 
 // previewContent is before-compact.ts previewContent(): a 300-char preview of a

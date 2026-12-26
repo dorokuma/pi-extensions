@@ -731,6 +731,12 @@ func resultFromCustom(value any) *QuestionnaireResult {
 // requestRender is the session's repaint request, handed to the editor flow so the
 // dialog is redrawn once the editor gives the terminal back.
 func editWithHostEditor(ctx sdk.Context, value string, requestRender func()) (string, bool) {
+	// PiG's extension SDK currently provides no API to suspend/resume the host
+	// raw-mode TUI; never seize os.Stdin/os.Stdout in fused or non-TTY mode.
+	if err := checkExternalEditorTTY(); err != nil {
+		ctx.Notify(T("editor.failed", "External editor failed")+": "+err.Error(), "error")
+		return "", false
+	}
 	command := externalEditorCommand(ctx)
 	if command == "" {
 		ctx.Notify(T("editor.failed", "External editor failed")+": No external editor command is configured", "error")

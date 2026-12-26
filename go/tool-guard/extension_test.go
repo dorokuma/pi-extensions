@@ -1298,7 +1298,7 @@ func TestHostArgvFile_PIG_HARNESS_ARGV_FILE(t *testing.T) {
 
 	// ③ file contains /tmp/dispatch-foo.md -> subagent
 	t.Run("FileExists_WithDispatchTask", func(t *testing.T) {
-		path := writeArgvFile("dispatch-task.json", `["pi", "-p", "run /tmp/dispatch-foo.md"]`)
+		path := writeArgvFile("dispatch-task.json", `["pi", "-p", "@/tmp/dispatch-foo.md"]`)
 		env := makeEnvWithArgvFile(path, []string{"/root/bin/pi"})
 		isSub, reason := ResolveAgentIdentityWithEnv(env)
 		if !isSub || !strings.Contains(reason, "launch marker: argv has /tmp/dispatch-") {
@@ -1913,4 +1913,159 @@ func TestEnforceToolExclusions_WarningOnceOnFailure(t *testing.T) {
 	if count != 1 {
 		t.Errorf("expected exactly 1 warning line, got %d, output:\n%s", count, outputStr)
 	}
+}
+
+func TestToolGuardIdentitySecurityParity(t *testing.T) {
+	baseEnv := func(termID string, chain []AncestorProcess, shellPID int) IdentityEnv {
+		ppids := map[int]int{}
+		cmdlines := map[int]string{}
+		argvs := map[int][]string{}
+		envs := map[int]map[string]string{}
+		for _, entry := range chain {
+			ppids[entry.PID] = entry.PPID
+			cmdlines[entry.PID] = entry.Cmdline
+			argvs[entry.PID] = entry.Argv
+			envs[entry.PID] = entry.Env
+		}
+		envMap := map[string]string{
+			"HC_TERMINAL_ID": termID,
+			"PIG_EXT_SOCKET": "/tmp/ext.sock",
+		}
+		return IdentityEnv{
+			Getenv:      func(k string) string { return envMap[k] },
+			Args:        []string{"/root/ext"},
+			PID:         chain[0].PID,
+			Timeout:     time.Second,
+			ReadStat:    func(pid int) (int, bool) { p, ok := ppids[pid]; return p, ok },
+			ReadCmdline: func(pid int) string { return cmdlines[pid] },
+			ReadArgv:    func(pid int) []string { return argvs[pid] },
+			ReadEnviron: func(pid int) map[string]string { return envs[pid] },
+			QueryHcSocket: func(sock, id string, to time.Duration) (HcTerminalInfo, bool) {
+				return HcTerminalInfo{Address: id, PID: shellPID}, true
+			},
+			ArgvCache: &ArgvCache{},
+		}
+	}
+
+	t.Run("detects_agent_and_name_equals_markers", func(t *testing.T) {
+		noEnv := func(string) string { return "" }
+		cases := []struct {
+			name   string
+			args   []string
+			want   bool
+			substr string
+		}{
+			{"agent_split", []string{"pig", "--agent", "reviewer"}, true, "--agent"},
+			{"agent_equals", []string{"pig", "--agent=reviewer"}, true, "--agent"},
+			{"name_equals_role", []string{"pig", "--name=role-worker"}, true, "--name role-"},
+			{"prompt_mentions_dispatch_not_marker", []string{"pig", "-p", "inspect /tmp/dispatch-task.md and --name role-x"}, false, ""},
+			{"prompt_equals_mentions_agent_not_marker", []string{"pig", "--prompt=explain --agent foo"}, false, ""},
+			{"flag_after_p_stays_visible", []string{"pig", "-p", "--name", "role-x"}, true, "--name role-"},
+			{"at_file_after_p_stays_visible", []string{"pig", "-p", "@/tmp/dispatch-task.md"}, true, "/tmp/dispatch-"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				marker, hit := SubagentLaunchMarker(noEnv, tc.args)
+				if hit != tc.want {
+					t.Fatalf("SubagentLaunchMarker(%v) = (%q, %v), want hit=%v", tc.args, marker, hit, tc.want)
+				}
+				if tc.want && !strings.Contains(marker, tc.substr) {
+					t.Fatalf("marker=%q does not contain %q", marker, tc.substr)
+				}
+			})
+		}
+	})
+
+	t.Run("parseProcArgv_preserves_boundaries_and_empty_args", func(t *testing.T) {
+		raw := []byte("pig\x00-p\x00hello --name role-fake\x00\x00--ok\x00")
+		got := parseProcArgv(raw)
+		want := []string{"pig", "-p", "hello --name role-fake", "", "--ok"}
+		if len(got) != len(want) {
+			t.Fatalf("parseProcArgv len=%d (%v), want %v", len(got), got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("parseProcArgv[%d]=%q, want %q", i, got[i], want[i])
+			}
+		}
+		if HasSubagentCliFlags(got) {
+			t.Fatalf("prompt token containing --name role-fake must not trigger marker when raw argv is preserved")
+		}
+		if parseProcArgv([]byte{0, 0}) != nil {
+			t.Fatalf("all-NUL cmdline must return nil")
+		}
+	})
+
+	t.Run("ancestor_cli_flags_caught_in_S4", func(t *testing.T) {
+		for _, flagArgv := range [][]string{
+			{"/usr/local/bin/pig", "--agent", "worker"},
+			{"/usr/local/bin/pig", "--name=role-worker"},
+		} {
+			env := baseEnv("t12t", []AncestorProcess{
+				{PID: 100, PPID: 200, Argv: []string{"/root/ext"}},
+				{PID: 200, PPID: 300, Argv: flagArgv},
+				{PID: 300, PPID: 1, Argv: []string{"/bin/bash"}},
+			}, 300)
+			if isSub, reason := ResolveAgentIdentityWithEnv(env); !isSub || !strings.Contains(reason, "S4: subagent CLI flag") {
+				t.Fatalf("expected S4 subagent CLI flag rejection for %v, got isSub=%v reason=%s", flagArgv, isSub, reason)
+			}
+		}
+	})
+
+	t.Run("empty_ancestor_cmdline_fails_closed", func(t *testing.T) {
+		env := baseEnv("t12t", []AncestorProcess{
+			{PID: 100, PPID: 200, Cmdline: "/root/ext"},
+			{PID: 200, PPID: 250, Cmdline: "/usr/local/bin/pig"},
+			{PID: 250, PPID: 300, Cmdline: ""},
+			{PID: 300, PPID: 1, Cmdline: "/bin/bash"},
+		}, 300)
+		if isSub, reason := ResolveAgentIdentityWithEnv(env); !isSub {
+			t.Fatalf("empty intermediate ancestor cmdline must fail closed, got main: %s", reason)
+		}
+		if !isS4ForbiddenAncestorCmdline("") {
+			t.Fatalf("isS4ForbiddenAncestorCmdline(\"\") = false, want true (fail-closed)")
+		}
+	})
+
+	t.Run("env_abbreviations_and_env_var_pig_penetration", func(t *testing.T) {
+		if !IsAgentRuntimeCmdline("env VAR=1 pig") {
+			t.Fatal("IsAgentRuntimeCmdline(\"env VAR=1 pig\") = false, want true")
+		}
+		if !IsAgentRuntimeCmdline("env --a mask --u FOO --c /tmp VAR=1 pig") {
+			t.Fatal("IsAgentRuntimeCmdline with GNU --a/--u/--c failed")
+		}
+		if !IsAgentRuntimeCmdline("env --s 'VAR=1 pig'") {
+			t.Fatal("IsAgentRuntimeCmdline with GNU --s failed")
+		}
+		if !isS4ForbiddenAncestorCmdline("env --a mask /usr/local/bin/dispatch-agent") {
+			t.Fatal("S4 missed GNU env --a abbreviation")
+		}
+		if !isS4ForbiddenAncestorCmdline("env --u FOO /usr/local/bin/dispatch-agent") {
+			t.Fatal("S4 missed GNU env --u abbreviation")
+		}
+		if !isS4ForbiddenAncestorCmdline("env --c /tmp /usr/local/bin/dispatch-agent") {
+			t.Fatal("S4 missed GNU env --c abbreviation")
+		}
+		if !isS4ForbiddenAncestorCmdline("env --s 'VAR=1 /usr/local/bin/dispatch-agent'") {
+			t.Fatal("S4 missed GNU env --s abbreviation")
+		}
+		if !isS4ForbiddenAncestorCmdline("python3 -W ignore /usr/local/bin/dispatch-agent") {
+			t.Fatal("S4 missed python3 -W ignore")
+		}
+		if !isS4ForbiddenAncestorCmdline("bash --rcfile /dev/null /usr/local/bin/pig") {
+			t.Fatal("S4 missed bash --rcfile")
+		}
+		if !isS4ForbiddenAncestorCmdline("sh /usr/bin/node /bundle/cli.js") {
+			t.Fatal("S4 missed multi-layer interpreter penetration")
+		}
+		// Fused env VAR=1 pig host should be recognised as main agent.
+		env := baseEnv("t12t", []AncestorProcess{
+			{PID: 100, PPID: 200, Argv: []string{"/root/ext"}},
+			{PID: 200, PPID: 300, Argv: []string{"/usr/bin/env", "VAR=1", "/usr/local/bin/pig"}},
+			{PID: 300, PPID: 1, Argv: []string{"/bin/bash"}},
+		}, 300)
+		if isSub, reason := ResolveAgentIdentityWithEnv(env); isSub {
+			t.Fatalf("expected env VAR=1 pig host to pass as main agent, got subagent: %s", reason)
+		}
+	})
 }

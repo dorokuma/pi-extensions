@@ -1,6 +1,7 @@
 package pivcc
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -638,5 +639,29 @@ func TestFormatTouchedOutput(t *testing.T) {
 	}
 	if jsTrimSpace(FormatTouchedOutput(nil, 1, 20, "/root/p")) == "" {
 		t.Fatal("an empty touched list rendered an empty string")
+	}
+}
+
+func TestTouchedHugePageNoOverflowPanic(t *testing.T) {
+	touched := []TouchedFile{
+		{Path: "/root/p/a.go", Entries: []FileTouch{{Index: 1, ToolName: "write", Drillable: true}}},
+		{Path: "/root/p/b.go", Entries: []FileTouch{{Index: 2, ToolName: "edit", Drillable: true}}},
+	}
+	hugePages := []int{2000000000000000000, math.MaxInt, math.MinInt, 0, -5, 999}
+	for _, page := range hugePages {
+		out := FormatTouchedOutput(touched, page, TouchedPageSize, "/root/p")
+		if !strings.Contains(out, "a.go") {
+			t.Fatalf("FormatTouchedOutput(page=%d) = %q, expected valid clamped output", page, out)
+		}
+	}
+
+	writeLine := `{"type":"message","id":"e1","parentId":"","message":{"role":"assistant","content":[{"type":"toolCall","id":"call-1","name":"write","arguments":{"path":"/root/p/a.go","content":"package p\n"}}]}}`
+	sessionFile, entries := writeSessionFile(t, writeLine)
+	view := OpenRecallView(sessionFile, ScopeAll, fakeManager{branch: entries})
+	for _, page := range hugePages {
+		out := runTouched(page, view)
+		if !strings.Contains(out, "a.go") {
+			t.Fatalf("runTouched(page=%d) = %q, expected valid clamped output", page, out)
+		}
 	}
 }

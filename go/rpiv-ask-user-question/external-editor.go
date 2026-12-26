@@ -4,6 +4,7 @@ package rpivaskuserquestion
 // configured external-editor command.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,15 +54,15 @@ func EditWithExternalEditor(
 	}
 	tempFile := filepath.Join(tempDir, "answer.md")
 
-	// The command grammar stays identical to the built-in external-editor flow:
-	// a plain space split. A separate shell or argv parser here would make
-	// Ctrl+G behave differently.
-	editor, args := splitEditorCommand(command)
+	editor, args, parseErr := parseEditorCommand(command)
+	if parseErr != nil {
+		cleanupTemp(tempDir)
+		return "", parseErr
+	}
 	if editor == "" {
 		cleanupTemp(tempDir)
 		return "", errEmptyEditorCommand
 	}
-	_ = args
 
 	writeErr := os.WriteFile(tempFile, []byte(value), 0o600)
 	if writeErr != nil {
@@ -107,28 +108,142 @@ func stripOneTrailingNewline(text string) string {
 	return text
 }
 
-// splitEditorCommand mirrors `command.split(" ")`, dropping leading empty parts.
+// errUnclosedEditorQuote is returned when $VISUAL/$EDITOR has an unclosed quote.
+var errUnclosedEditorQuote = errors.New("external editor command contains an unclosed quote")
+
+// errExternalEditorUnsupported is returned when the host TUI cannot be
+// suspended safely (fused in-process extension or non-TTY stdio).
+var errExternalEditorUnsupported = errors.New("external editor is unavailable because host TUI cannot be suspended in fused or non-TTY mode; edit inline instead")
+
+// splitEditorCommand splits an external-editor command string into executable
+// and arguments with quote-aware, consecutive-whitespace-safe tokenization.
+// Unclosed quotes or blank input yield ("", nil).
 func splitEditorCommand(command string) (string, []string) {
-	parts := strings.Split(command, " ")
-	for len(parts) > 0 && parts[0] == "" {
-		parts = parts[1:]
-	}
-	if len(parts) == 0 {
+	editor, args, err := parseEditorCommand(command)
+	if err != nil {
 		return "", nil
 	}
-	return parts[0], parts[1:]
+	return editor, args
 }
 
-// runEditorProcess is the default editor runner: stdio inherited, and a shell on
-// Windows (matching the TS `shell: process.platform === "win32"`).
-func runEditorProcess(editor string, args []string, file string) error {
-	full := append(append([]string{}, args...), file)
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.Command("cmd", append([]string{"/C", editor}, full...)...)
-	} else {
-		cmd = exec.Command(editor, full...)
+// parseEditorCommand parses an editor command line respecting single quotes,
+// double quotes, backslash escapes (outside single quotes on non-Windows;
+// escaped quotes on Windows so drive paths keep their backslashes), and
+// collapsing consecutive whitespace without producing empty arguments.
+func parseEditorCommand(command string) (string, []string, error) {
+	var tokens []string
+	var cur strings.Builder
+	started := false
+	inSingle := false
+	inDouble := false
+
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		switch {
+		case inSingle:
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(ch)
+			}
+		case inDouble:
+			if ch == '"' {
+				inDouble = false
+			} else if ch == '\\' && i+1 < len(command) &&
+				(command[i+1] == '"' || (runtime.GOOS != "windows" && command[i+1] == '\\')) {
+				i++
+				cur.WriteByte(command[i])
+			} else {
+				cur.WriteByte(ch)
+			}
+		default:
+			switch ch {
+			case ' ', '\t', '\n', '\r':
+				if started {
+					tokens = append(tokens, cur.String())
+					cur.Reset()
+					started = false
+				}
+			case '\'':
+				inSingle = true
+				started = true
+			case '"':
+				inDouble = true
+				started = true
+			case '\\':
+				if runtime.GOOS != "windows" && i+1 < len(command) {
+					i++
+					cur.WriteByte(command[i])
+					started = true
+				} else {
+					cur.WriteByte(ch)
+					started = true
+				}
+			default:
+				cur.WriteByte(ch)
+				started = true
+			}
+		}
 	}
+	if inSingle || inDouble {
+		return "", nil, errUnclosedEditorQuote
+	}
+	if started {
+		tokens = append(tokens, cur.String())
+	}
+	if len(tokens) == 0 {
+		return "", nil, nil
+	}
+	return tokens[0], tokens[1:], nil
+}
+
+// isFusedExtensionProcess reports whether this extension is running in-process
+// (fused inside PiG) rather than in an isolated subprocess or packed cell.
+// Subprocess / packed cell transport always sets at least one PIG_EXT_SOCKET*
+// or PIG_EXT_PACKED_CELL / PIG_EXT_ACTIVE_MEMBERS variable.
+func isFusedExtensionProcess(getenv func(string) string, environ func() []string) bool {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if environ == nil {
+		environ = os.Environ
+	}
+	if strings.TrimSpace(getenv("PIG_EXT_SOCKET")) != "" ||
+		strings.TrimSpace(getenv("PIG_EXT_PACKED_CELL")) != "" ||
+		strings.TrimSpace(getenv("PIG_EXT_ACTIVE_MEMBERS")) != "" {
+		return false
+	}
+	for _, entry := range environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && strings.HasPrefix(key, "PIG_EXT_SOCKET_") && strings.TrimSpace(getenv(key)) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// checkExternalEditorTTY verifies that launching a child editor bound to
+// os.Stdin/os.Stdout is safe: refused in fused mode (pigsdk forbids fused
+// extensions from writing os.Stdout and exposes no TUI suspend hook) and
+// refused when stdio is not an interactive TTY. Overridable in tests.
+var checkExternalEditorTTY = func() error {
+	if isFusedExtensionProcess(os.Getenv, os.Environ) {
+		return errExternalEditorUnsupported
+	}
+	if !isTerminalFile(os.Stdin) || !isTerminalFile(os.Stdout) {
+		return errExternalEditorUnsupported
+	}
+	return nil
+}
+
+// runEditorProcess runs the editor directly without shell interpolation on any
+// platform (no `cmd /C` on Windows) after verifying fused/TTY safety.
+func runEditorProcess(editor string, args []string, file string) error {
+	if err := checkExternalEditorTTY(); err != nil {
+		return err
+	}
+	full := append(append([]string{}, args...), file)
+	cmd := exec.Command(editor, full...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

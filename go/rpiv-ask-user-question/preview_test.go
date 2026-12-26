@@ -60,7 +60,7 @@ func TestRenderBorderedBox(t *testing.T) {
 }
 
 func TestRenderBorderedBoxHiddenIndicator(t *testing.T) {
-	lines := RenderBorderedBox([]string{"only"}, 30, nil, 7)
+	lines := RenderBorderedBox([]string{"only"}, 40, nil, 7)
 	last := lines[len(lines)-1]
 	if !strings.Contains(last, "7 lines hidden") {
 		t.Fatalf("bottom border = %q", last)
@@ -70,6 +70,12 @@ func TestRenderBorderedBoxHiddenIndicator(t *testing.T) {
 	}
 	if !strings.HasPrefix(last, "╰") || !strings.HasSuffix(last, "╯") {
 		t.Fatalf("corners lost: %q", last)
+	}
+	if got := visibleWidth(last); got != 40 {
+		t.Fatalf("bottom border visibleWidth = %d, want 40 (%q)", got, last)
+	}
+	if !strings.HasSuffix(last, "─╯") {
+		t.Fatalf("expected rightFill dashes before closing corner, got %q", last)
 	}
 }
 

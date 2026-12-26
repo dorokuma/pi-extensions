@@ -63,7 +63,7 @@ func RenderBorderedBox(lines []string, width int, colorFn func(string) string, h
 		indicator := " ✂ ── " + itoa(hidden) + " lines hidden ── "
 		space := dashSpan - visibleWidth(indicator)
 		leftFill := strings.Repeat("─", maxInt(0, space/2))
-		rightFill := strings.Repeat("─", maxInt(0, dashSpan-len(leftFill)-len(indicator)))
+		rightFill := strings.Repeat("─", maxInt(0, dashSpan-visibleWidth(leftFill)-visibleWidth(indicator)))
 		out = append(out, colorFn("╰"+leftFill+indicator+rightFill+"╯"))
 		return out
 	}

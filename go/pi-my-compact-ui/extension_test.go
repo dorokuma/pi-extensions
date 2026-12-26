@@ -2286,3 +2286,63 @@ func TestNestedToolExecutionEventsAreDropped(t *testing.T) {
 		t.Errorf("outer codemode result = %q, want the applied output", resultText)
 	}
 }
+
+func TestSessionStartResetsPreviousSessionAndUnsubscribesInput(t *testing.T) {
+	r := testRuntime(t)
+	ui := newFakeUI()
+	r.mu.Lock()
+	r.activeUIContext = ui
+	r.mu.Unlock()
+
+	r.handleSessionStart(sdkZeroContext())
+
+	// Populate groups and tool timing/invalidate state in session 1.
+	g := r.newToolGroup(0)
+	g.entries = []groupEntry{{kind: "tool", tool: newTestTool("old-call", "read", nil).succeeded("ok")}}
+	r.mu.Lock()
+	r.addGroupLocked(g)
+	r.toolStarts["old-call"] = 1000
+	r.toolDurations["old-call"] = 2.5
+	r.toolCardInvalidate["old-call"] = func() {}
+	r.mu.Unlock()
+
+	// Starting a new session (/new or /resume) must unsubscribe the prior
+	// terminal input handler and clear all prior session groups and maps.
+	r.handleSessionStart(sdkZeroContext())
+
+	ui.mu.Lock()
+	unsubscribed := ui.unsubscribed
+	registered := len(ui.inputHandlers)
+	ui.mu.Unlock()
+	if unsubscribed != 1 {
+		t.Fatalf("prior onTerminalInput unsubscribed = %d, want 1", unsubscribed)
+	}
+	if registered != 2 {
+		t.Fatalf("inputHandlers registered = %d, want 2", registered)
+	}
+
+	r.mu.Lock()
+	groupsLen := len(r.groups)
+	groupOrderLen := len(r.groupOrder)
+	startsLen := len(r.toolStarts)
+	durationsLen := len(r.toolDurations)
+	invalidateLen := len(r.toolCardInvalidate)
+	r.mu.Unlock()
+
+	if groupsLen != 0 || groupOrderLen != 0 {
+		t.Fatalf("old session groups leaked across session_start: groups=%d order=%d", groupsLen, groupOrderLen)
+	}
+	if startsLen != 0 || durationsLen != 0 || invalidateLen != 0 {
+		t.Fatalf("old session tool maps leaked across session_start: starts=%d durations=%d invalidate=%d",
+			startsLen, durationsLen, invalidateLen)
+	}
+
+	// Shutdown also unsubscribes the active handler.
+	r.handleSessionShutdown()
+	ui.mu.Lock()
+	unsubscribedAfterShutdown := ui.unsubscribed
+	ui.mu.Unlock()
+	if unsubscribedAfterShutdown != 2 {
+		t.Fatalf("unsubscribed after shutdown = %d, want 2", unsubscribedAfterShutdown)
+	}
+}

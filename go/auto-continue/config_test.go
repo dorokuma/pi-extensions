@@ -3,6 +3,7 @@ package autocontinue
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -100,9 +101,10 @@ func TestParsePersist(t *testing.T) {
 	}
 }
 
-func TestLoadPersistRewritesUnparseableFile(t *testing.T) {
+func TestLoadPersistDoesNotOverwriteUnparseableFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auto-continue.json")
-	if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
+	const corrupt = "not json"
+	if err := os.WriteFile(path, []byte(corrupt), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadPersist(path); got != DefaultPersist() {
@@ -112,8 +114,54 @@ func TestLoadPersistRewritesUnparseableFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != "{\n  \"enabled\": true,\n  \"maxAttempts\": 20,\n  \"delayMs\": 2500\n}\n" {
-		t.Fatalf("file was not rewritten with defaults: %q", string(raw))
+	if string(raw) != corrupt {
+		t.Fatalf("unparseable file was silently overwritten: got %q, want %q", string(raw), corrupt)
+	}
+}
+
+func TestSaveLoadPersistConcurrentAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "auto-continue.json")
+	want := Persist{Enabled: false, MaxAttempts: 7, DelayMs: 1200}
+	savePersist(path, want)
+
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				savePersist(path, want)
+			}
+		}()
+	}
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				got := loadPersist(path)
+				if got.Enabled {
+					t.Errorf("concurrent loadPersist flipped enabled to true: %+v", got)
+					return
+				}
+				if got != want {
+					t.Errorf("concurrent loadPersist = %+v, want %+v", got, want)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) == ".tmp" {
+			t.Fatalf("leftover temp file: %s", entry.Name())
+		}
 	}
 }
 

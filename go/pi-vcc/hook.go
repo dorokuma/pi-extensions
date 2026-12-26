@@ -1,6 +1,8 @@
 package pivcc
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
@@ -9,8 +11,21 @@ import (
 // Ports the host-facing half of src/hooks/before-compact.ts
 // registerBeforeCompactHook().
 
-// debugSnapshotPath is before-compact.ts's dbg target.
-const debugSnapshotPath = "/tmp/pi-vcc-debug.json"
+// debugSnapshotPath resolves a user-private location for compaction debug
+// snapshots ($XDG_RUNTIME_DIR/pi-vcc/debug.json, else $PIG_HOME/cache/pi-vcc/debug.json,
+// else ~/.pig/cache/pi-vcc/debug.json). Never falls back to world-writable /tmp.
+func debugSnapshotPath() string {
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		return filepath.Join(xdg, "pi-vcc", "debug.json")
+	}
+	if pigHome := strings.TrimSpace(os.Getenv("PIG_HOME")); pigHome != "" {
+		return filepath.Join(pigHome, "cache", "pi-vcc", "debug.json")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".pig", "cache", "pi-vcc", "debug.json")
+	}
+	return ""
+}
 
 // PostCompactReminderCustomType and PostCompactRecallReminder are the one-line
 // temporary reminder appended to the last message of an LLM context when a
@@ -195,7 +210,7 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 
 	if !ownCut.OK {
 		fallbackToCore := !parsed.IsPiVcc && (reason == ReasonOverflow || willRetry)
-		WriteDebugSnapshot(debugSnapshotPath, settings.Debug, cancelledDebugSnapshot(
+		WriteDebugSnapshot(debugSnapshotPath(), settings.Debug, cancelledDebugSnapshot(
 			branchEntries, ownCut, reason, willRetry, parsed.IsPiVcc, fallbackToCore,
 		))
 		if fallbackToCore {
@@ -286,7 +301,7 @@ func handleSessionBeforeCompact(ext *sdk.Extension, state *extensionState, ctx s
 		},
 	})
 
-	WriteDebugSnapshot(debugSnapshotPath, settings.Debug, compactionDebugSnapshot(
+	WriteDebugSnapshot(debugSnapshotPath(), settings.Debug, compactionDebugSnapshot(
 		ownCut, reason, willRetry, agentMessages, convertedMessages, firstKeptEntryID,
 		branchEntries, tokensBefore, hasTokensBefore, calibration, summary, policy,
 	))

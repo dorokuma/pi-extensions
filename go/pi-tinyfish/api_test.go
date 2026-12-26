@@ -450,3 +450,86 @@ func TestAPIIntegrationInjection(t *testing.T) {
 		t.Fatalf("expected api_integration to be absent when env is unset, got %v", capturedBody["api_integration"])
 	}
 }
+
+type cancelDuringReadTransport struct {
+	cancel   context.CancelFunc
+	attempts int
+}
+
+func (tr *cancelDuringReadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.attempts++
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte(`{"partial":`))
+		tr.cancel()
+		_ = pw.CloseWithError(context.Canceled)
+	}()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       pr,
+		Request:    req,
+	}, nil
+}
+
+func TestDoRequestBodyLimitAndCancelDistinction(t *testing.T) {
+	t.Run("rejects_oversized_response_body_without_retrying", func(t *testing.T) {
+		var hits int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(strings.Repeat("a", 2048)))
+		}))
+		defer srv.Close()
+
+		client, err := NewClient(
+			WithAPIKey("test-key"),
+			WithBaseURL(srv.URL),
+			WithMaxRetries(2),
+			WithMaxResponseBodyBytes(512),
+			WithSleeper(func(context.Context, time.Duration) error { return nil }),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Search(context.Background(), SearchParams{Query: "big"})
+		if err == nil || !strings.Contains(err.Error(), "exceeds limit") {
+			t.Fatalf("expected response body limit error, got: %v", err)
+		}
+		if hits != 1 {
+			t.Fatalf("oversized body should not be retried: hits = %d, want 1", hits)
+		}
+	})
+
+	t.Run("canceled_during_body_read_aborts_immediately_without_timeout_or_retry", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		tr := &cancelDuringReadTransport{cancel: cancel}
+		sleepCalls := 0
+		client, err := NewClient(
+			WithAPIKey("test-key"),
+			WithBaseURL("http://example.invalid"),
+			WithTimeout(5*time.Second),
+			WithMaxRetries(3),
+			WithHTTPClient(&http.Client{Transport: tr}),
+			WithSleeper(func(context.Context, time.Duration) error {
+				sleepCalls++
+				return nil
+			}),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = client.Search(ctx, SearchParams{Query: "cancel-me"})
+		if err == nil || err.Error() != "Request aborted" {
+			t.Fatalf("expected 'Request aborted', got: %v", err)
+		}
+		if tr.attempts != 1 {
+			t.Fatalf("canceled body read retried: attempts = %d, want 1", tr.attempts)
+		}
+		if sleepCalls != 0 {
+			t.Fatalf("canceled body read entered retry sleeper: sleepCalls = %d, want 0", sleepCalls)
+		}
+	})
+}

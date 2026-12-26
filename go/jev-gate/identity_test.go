@@ -2582,3 +2582,120 @@ func TestResolveMCPMagpieHubNonRootAndSystemdUser(t *testing.T) {
 		}
 	})
 }
+
+func TestEnvAndInterpreterPenetrationRegression(t *testing.T) {
+	t.Run("isAgyTokens_unwraps_env_and_multi_layer_interpreters", func(t *testing.T) {
+		positive := [][]string{
+			{"env", "VAR=1", "/usr/local/bin/agy"},
+			{"env", "VAR=1", "node", "/root/.gemini/antigravity-cli/bin/agy"},
+			{"env", "-a", "mask", "VAR=1", "node", "--title", "worker", "/root/.gemini/antigravity-cli/bin/agy"},
+			{"env", "--a", "mask", "--u", "FOO", "--c", "/tmp", "VAR=1", "agy"},
+			{"env", "--s", "VAR=1 node /root/.gemini/antigravity-cli/bin/agy"},
+			{"VAR=1", "agy"},
+			{"sh", "/usr/bin/node", "/root/.gemini/antigravity-cli/bin/agy"},
+			{"sh", "/usr/bin/env", "VAR=1", "node", "--title", "foo", "/root/.gemini/antigravity-cli/bin/agy"},
+			{"bash", "--rcfile", "/dev/null", "/usr/local/bin/agy"},
+			{"python3", "-W", "ignore", "/usr/local/bin/agy"},
+		}
+		for _, toks := range positive {
+			if !isAgyTokens(toks) {
+				t.Errorf("isAgyTokens(%v) = false, want true", toks)
+			}
+		}
+		negative := [][]string{
+			{"bash", "-c", "agy"},
+			{"bash", "-ec", "agy"},
+			{"sh", "-s", "agy"},
+			{"node", "-e", "/root/.gemini/antigravity-cli/bin/agy"},
+			{"node", "--eval=agy"},
+			{"python3", "-c", "agy"},
+			{"env", "--unknown", "agy"},
+			{"env", "VAR=1"},
+		}
+		for _, toks := range negative {
+			if isAgyTokens(toks) {
+				t.Errorf("isAgyTokens(%v) = true, want false", toks)
+			}
+		}
+	})
+
+	t.Run("isPiPigTokens_and_isForbiddenTokens_unwrap_env_and_interpreters", func(t *testing.T) {
+		piPositive := [][]string{
+			{"env", "VAR=1", "pig"},
+			{"env", "VAR=1", "node", "/root/workspace/packages/pi-coding-agent/cli.js"},
+			{"env", "-a", "bash", "VAR=1", "node", "/bundle/cli.js"},
+			{"VAR=1", "pig"},
+			{"bash", "--rcfile", "/dev/null", "/usr/local/bin/pig"},
+			{"bash", "-e", "/usr/local/bin/pig"},
+			{"bash", "-o", "errexit", "/usr/local/bin/pig"},
+			{"python3", "-W", "ignore", "/usr/local/bin/pig"},
+			{"python3", "-X", "utf8", "/usr/local/bin/pig"},
+			{"node", "--title", "foo", "/root/workspace/packages/pi-coding-agent/cli.js"},
+			{"sh", "/usr/bin/node", "/bundle/cli.js"},
+			{"sh", "/usr/bin/env", "VAR=1", "python3", "-W", "ignore", "/usr/local/bin/pig"},
+		}
+		for _, toks := range piPositive {
+			if !isPiPigTokens(toks) {
+				t.Errorf("isPiPigTokens(%v) = false, want true", toks)
+			}
+		}
+
+		forbidPositive := [][]string{
+			{"env", "VAR=1", "node", "/root/workspace/packages/pi-coding-agent/cli.js"},
+			{"python3", "-W", "ignore", "/usr/local/bin/dispatch-agent"},
+			{"bash", "--rcfile", "/dev/null", "/usr/local/bin/dispatch-agent"},
+			{"sh", "/usr/bin/node", "/bundle/cli.js"},
+			{"env", "--a", "mask", "--u", "X", "--c", "/tmp", "/usr/local/bin/dispatch-agent"},
+			{"env", "--s", "VAR=1 /usr/local/bin/dispatch-agent"},
+		}
+		for _, toks := range forbidPositive {
+			if !isForbiddenTokens(toks) {
+				t.Errorf("isForbiddenTokens(%v) = false, want true", toks)
+			}
+		}
+
+		// Depth-bounded recursion: excessive nesting terminates cleanly without stack overflow.
+		deep := make([]string, 0, maxTokenUnwrapDepth+5)
+		for i := 0; i < maxTokenUnwrapDepth+3; i++ {
+			deep = append(deep, "/bin/sh")
+		}
+		deep = append(deep, "/usr/local/bin/pig")
+		if isPiPigTokens(deep) {
+			t.Errorf("expected depth-bounded rejection for overly nested interpreters, got true")
+		}
+	})
+
+	t.Run("mcp_mode_allows_env_wrapped_node_agy_host", func(t *testing.T) {
+		env := identityFixture(
+			map[string]string{"HC_TERMINAL_ID": "t12t"},
+			[]AncestorProcess{
+				{PID: 100, PPID: 200, Argv: []string{"/root/.local/bin/jev-mcp-go"}},
+				{PID: 200, PPID: 300, Argv: []string{"/usr/bin/env", "VAR=1", "node", "/root/.gemini/antigravity-cli/bin/agy"}},
+				{PID: 300, PPID: 1, Argv: []string{"/bin/bash"}},
+			},
+			300,
+		)
+		if isSub, reason := ResolveMCPAgentIdentityWithEnv(env); isSub {
+			t.Fatalf("expected env-wrapped node agy host to pass MCP check, got subagent: %s", reason)
+		}
+	})
+
+	t.Run("extension_mode_blocks_env_wrapped_nested_pi_ancestor", func(t *testing.T) {
+		env := identityFixture(
+			map[string]string{
+				"HC_TERMINAL_ID": "t12t",
+				"PIG_EXT_SOCKET": "/tmp/ext.sock",
+			},
+			[]AncestorProcess{
+				{PID: 100, PPID: 200, Argv: []string{"/root/ext"}},
+				{PID: 200, PPID: 250, Argv: []string{"/usr/local/bin/pig"}},
+				{PID: 250, PPID: 300, Argv: []string{"/usr/bin/env", "VAR=1", "node", "/root/workspace/packages/pi-coding-agent/cli.js"}},
+				{PID: 300, PPID: 1, Argv: []string{"/bin/bash"}},
+			},
+			300,
+		)
+		if isSub, reason := ResolveAgentIdentityWithEnv(env); !isSub {
+			t.Fatalf("expected env-wrapped nested pi ancestor to fail closed in S4, got main: %s", reason)
+		}
+	})
+}

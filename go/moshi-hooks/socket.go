@@ -33,6 +33,10 @@ const (
 	// windowsPipePath is the named pipe the daemon listens on for Windows
 	// (TS: resolveSocketPath, L31).
 	windowsPipePath = `\\.\pipe\moshi-hook`
+
+	// MaxQueueSize bounds Sender.queue so an offline daemon cannot cause
+	// unbounded memory growth in a long-running process.
+	MaxQueueSize = 256
 )
 
 // ResolveSocketPath mirrors internal/config.SocketPath: the MOSHI_SOCKET_PATH
@@ -63,7 +67,8 @@ func ResolveSocketPath() string {
 	if path := runUserSocketPath(); path != "" {
 		return path
 	}
-	return "/tmp/moshi-hook.sock"
+	// Never fall back to world-writable /tmp/moshi-hook.sock.
+	return ""
 }
 
 // runUserSocketDir is the parent of the per-uid runtime directories probed
@@ -109,12 +114,18 @@ func deliverEnvelope(envelope *Envelope, sockPath string, timeout time.Duration)
 	// One deadline covers the whole attempt — dial, write and drain — so a stuck
 	// daemon delays this attempt by at most timeout, exactly like the TS timer
 	// that starts before createConnection resolves.
+	if !verifySocketPathOwner(sockPath) {
+		return
+	}
 	deadline := time.Now().Add(timeout)
 	conn, err := net.DialTimeout("unix", sockPath, timeout)
 	if err != nil {
 		return
 	}
 	defer conn.Close()
+	if !verifyPeerCred(conn) {
+		return
+	}
 	if err := conn.SetDeadline(deadline); err != nil {
 		return
 	}
@@ -146,6 +157,7 @@ type Sender struct {
 	cond     *sync.Cond
 	queue    []*Envelope
 	pending  int
+	maxQueue int
 	sockPath func() string
 	deliver  deliveryFunc
 	timeout  time.Duration
@@ -159,7 +171,7 @@ func NewSender() *Sender {
 // newSender wires the endpoint, the delivery and the per-envelope cap. Tests
 // inject a recording delivery so a run never needs a socket.
 func newSender(sockPath func() string, deliver deliveryFunc, timeout time.Duration) *Sender {
-	sender := &Sender{sockPath: sockPath, deliver: deliver, timeout: timeout}
+	sender := &Sender{maxQueue: MaxQueueSize, sockPath: sockPath, deliver: deliver, timeout: timeout}
 	sender.cond = sync.NewCond(&sender.mu)
 	go sender.run()
 	return sender
@@ -173,7 +185,11 @@ func (s *Sender) run() {
 			s.cond.Wait()
 		}
 		envelope := s.queue[0]
+		s.queue[0] = nil
 		s.queue = s.queue[1:]
+		if len(s.queue) == 0 {
+			s.queue = nil
+		}
 		s.mu.Unlock()
 
 		s.deliver(envelope, s.sockPath(), s.timeout)
@@ -192,6 +208,15 @@ func (s *Sender) Send(envelope *Envelope) {
 		return
 	}
 	s.mu.Lock()
+	limit := s.maxQueue
+	if limit <= 0 {
+		limit = MaxQueueSize
+	}
+	if len(s.queue) >= limit {
+		s.queue[0] = nil
+		s.queue = s.queue[1:]
+		s.pending--
+	}
 	s.queue = append(s.queue, envelope)
 	s.pending++
 	s.cond.Broadcast()

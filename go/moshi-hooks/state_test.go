@@ -905,3 +905,54 @@ func TestSessionIsHeadless(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionEndCleansSessionAndTranscriptMaps(t *testing.T) {
+	h := newHarness(t, nil)
+	start := payloadFor("SessionStart")
+	start.SessionID = "sess-cleanup"
+	start.TranscriptPath = "/tmp/fake-transcript.jsonl"
+	_ = h.deliverOne(start)
+
+	stateMu.Lock()
+	_, hasSessionBefore := sessions["sess-cleanup"]
+	_, hasTranscriptBefore := sessionTranscripts["sess-cleanup"]
+	stateMu.Unlock()
+	if !hasSessionBefore || !hasTranscriptBefore {
+		t.Fatalf("expected session and transcript cache populated before SessionEnd")
+	}
+
+	end := payloadFor("SessionEnd")
+	end.SessionID = "sess-cleanup"
+	_ = h.deliverOne(end)
+
+	stateMu.Lock()
+	_, hasSessionAfter := sessions["sess-cleanup"]
+	_, hasTranscriptAfter := sessionTranscripts["sess-cleanup"]
+	stateMu.Unlock()
+	if hasSessionAfter || hasTranscriptAfter {
+		t.Fatalf("SessionEnd leaked map entries: sessions=%v transcripts=%v", hasSessionAfter, hasTranscriptAfter)
+	}
+}
+
+func TestLastAssistantMessageIsolatedPerSession(t *testing.T) {
+	remembered := &lastAssistantMessage{}
+	remembered.set("sess-a", "reply from A")
+	remembered.set("sess-b", "reply from B")
+
+	if got := remembered.take("sess-a"); got != "reply from A" {
+		t.Fatalf("take(sess-a) = %q, want %q", got, "reply from A")
+	}
+	if got := remembered.take("sess-b"); got != "reply from B" {
+		t.Fatalf("take(sess-b) = %q, want %q", got, "reply from B")
+	}
+	if got := remembered.take("sess-a"); got != "" {
+		t.Fatalf("second take(sess-a) = %q, want empty", got)
+	}
+	// Headless events must be filtered before mutating remembered.
+	if !sessionIsHeadless(map[string]any{"mode": "json"}) {
+		t.Fatal("mode=json must be treated as headless")
+	}
+	if !sessionIsHeadless(map[string]any{"hasUI": false}) {
+		t.Fatal("hasUI=false must be treated as headless")
+	}
+}

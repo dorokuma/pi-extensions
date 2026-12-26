@@ -49,6 +49,7 @@ package toolguard
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -269,6 +270,7 @@ type AncestorProcess struct {
 	PID     int
 	PPID    int
 	Cmdline string
+	Argv    []string
 	Env     map[string]string
 }
 
@@ -421,20 +423,47 @@ func ReadProcPpid(pid int) (int, bool) {
 	return ppid, true
 }
 
-// ReadProcCmdline reads /proc/<pid>/cmdline (NUL-separated), returning non-empty parts joined by space.
-func ReadProcCmdline(pid int) string {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return ""
+// parseProcArgv splits raw /proc/<pid>/cmdline bytes on NUL while preserving
+// internal (and trailing) empty arguments and dropping only the kernel's single
+// trailing NUL terminator. Returns nil on empty or all-NUL input.
+func parseProcArgv(raw []byte) []string {
+	if len(raw) == 0 {
+		return nil
 	}
-	parts := strings.Split(string(data), "\x00")
-	var filtered []string
-	for _, p := range parts {
-		if len(p) > 0 {
-			filtered = append(filtered, p)
+	if raw[len(raw)-1] == 0 {
+		raw = raw[:len(raw)-1]
+	}
+	parts := bytes.Split(raw, []byte{0})
+	allEmpty := true
+	for _, token := range parts {
+		if len(token) > 0 {
+			allEmpty = false
+			break
 		}
 	}
-	return strings.Join(filtered, " ")
+	if allEmpty {
+		return nil
+	}
+	argv := make([]string, 0, len(parts))
+	for _, token := range parts {
+		argv = append(argv, string(token))
+	}
+	return argv
+}
+
+// ReadProcArgv reads /proc/<pid>/cmdline as NUL-separated raw argv tokens,
+// preserving internal empty arguments. Returns nil on error or empty cmdline.
+func ReadProcArgv(pid int) []string {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return nil
+	}
+	return parseProcArgv(data)
+}
+
+// ReadProcCmdline reads /proc/<pid>/cmdline (NUL-separated), returning parts joined by space.
+func ReadProcCmdline(pid int) string {
+	return strings.Join(ReadProcArgv(pid), " ")
 }
 
 // ReadProcEnviron parses /proc/<pid>/environ (NUL-separated KEY=VALUE); returns nil on error.
@@ -456,10 +485,10 @@ func ReadProcEnviron(pid int) map[string]string {
 
 // ReadAncestorChain traces process ancestry starting from pid up to maxHops levels.
 func ReadAncestorChain(pid int, maxHops int, readStat func(int) (int, bool), readCmdline func(int) string) []AncestorProcess {
-	return readAncestorChainWithEnv(pid, maxHops, readStat, readCmdline, nil)
+	return readAncestorChainFull(pid, maxHops, readStat, readCmdline, nil, nil)
 }
 
-func readAncestorChainWithEnv(pid int, maxHops int, readStat func(int) (int, bool), readCmdline func(int) string, readEnviron func(int) map[string]string) []AncestorProcess {
+func readAncestorChainFull(pid int, maxHops int, readStat func(int) (int, bool), readCmdline func(int) string, readArgv func(int) []string, readEnviron func(int) map[string]string) []AncestorProcess {
 	var chain []AncestorProcess
 	seen := make(map[int]bool)
 	current := pid
@@ -473,6 +502,9 @@ func readAncestorChainWithEnv(pid int, maxHops int, readStat func(int) (int, boo
 			break
 		}
 		entry := AncestorProcess{PID: current, PPID: ppid, Cmdline: readCmdline(current)}
+		if readArgv != nil {
+			entry.Argv = readArgv(current)
+		}
 		if readEnviron != nil {
 			entry.Env = readEnviron(current)
 		}
@@ -485,32 +517,18 @@ func readAncestorChainWithEnv(pid int, maxHops int, readStat func(int) (int, boo
 	return chain
 }
 
-var reAgentRuntime = regexp.MustCompile(`pi-coding-agent|bundle/cli\.js|(?:^|/)claude/versions/`)
-
-// IsAgentRuntimeCmdline determines if a cmdline indicates an agent runtime process
-// (pi, pig, claude/claude-code/claude-pty, or wrapper).
-func IsAgentRuntimeCmdline(cmdline string) bool {
-	if cmdline == "" {
-		return false
-	}
-	parts := strings.Split(cmdline, " ")
-	argv0 := parts[0]
-	lastSlash := strings.LastIndex(argv0, "/")
-	base := argv0
-	if lastSlash >= 0 {
-		base = argv0[lastSlash+1:]
-	}
-	if base == "pi" || base == "pig" ||
-		base == "claude" || base == "claude-code" || base == "claude-pty" {
-		return true
-	}
-	return reAgentRuntime.MatchString(cmdline)
-}
-
 var (
-	reS4ForbiddenPath    = regexp.MustCompile(`pi-coding-agent|bundle/cli\.js|(?:^|/)dispatch-agent$|/antigravity-cli/bin/agy$|(?:^|/)claude/versions/`)
-	reS4VersionedPython  = regexp.MustCompile(`^python\d+(?:\.\d+)*$`)
-	reS4ShellVariant     = regexp.MustCompile(`^(?:ba|da|z|k|a)?sh$`)
+	reAgentRuntime      = regexp.MustCompile(`pi-coding-agent|bundle/cli\.js|(?:^|/)claude/versions/`)
+	reS4ForbiddenPath   = regexp.MustCompile(`pi-coding-agent|bundle/cli\.js|(?:^|/)dispatch-agent$|/antigravity-cli/bin/agy$|(?:^|/)claude/versions/`)
+	reS4VersionedPython = regexp.MustCompile(`^python\d+(?:\.\d+)*$`)
+	reS4ShellVariant    = regexp.MustCompile(`^(?:ba|da|z|k|a)?sh$`)
+	agentRuntimeBases   = map[string]bool{
+		"pi":          true,
+		"pig":         true,
+		"claude":      true,
+		"claude-code": true,
+		"claude-pty":  true,
+	}
 	s4ForbiddenExecBases = map[string]bool{
 		"pi":                true,
 		"pig":               true,
@@ -524,19 +542,75 @@ var (
 		"dispatch-agent":    true,
 		"dispatch-agent-go": true,
 	}
-	s4InterpreterBases = map[string]bool{
+	nodeInterpreterBases = map[string]bool{
 		"node": true, "nodejs": true, "bun": true, "deno": true,
-		"python": true, "python3": true, "sh": true, "bash": true,
 	}
-	s4InlineTextFlags = map[string]bool{
-		"-e": true, "--eval": true, "-c": true, "--command": true, "-p": true, "--print": true,
+	pythonInterpreterBases = map[string]bool{
+		"python": true, "python3": true,
 	}
-	s4ArgConsumingFlags = map[string]bool{
+	shellInterpreterBases = map[string]bool{
+		"sh": true, "bash": true,
+	}
+	nodeInlineTextFlags = map[string]bool{
+		"-e": true, "--eval": true, "-p": true, "--print": true,
+	}
+	pythonInlineTextFlags = map[string]bool{
+		"-c": true, "--command": true,
+	}
+	shellInlineTextFlags = map[string]bool{
+		"-c": true, "--command": true, "-s": true,
+	}
+	nodeFlagsWithArgument = map[string]bool{
 		"-r": true, "--require": true, "--import": true, "--loader": true,
 		"--experimental-loader": true, "--conditions": true, "-C": true,
-		"--input-type": true, "--watch-path": true, "--env-file": true, "--env-file-if-exists": true,
+		"--input-type": true, "--watch-path": true,
+		"--env-file": true, "--env-file-if-exists": true,
+		"--title": true, "--redirect-warnings": true,
+		"--diagnostic-dir": true, "--heapsnapshot-signal": true,
+		"--max-http-header-size": true, "--openssl-config": true,
+		"--icu-data-dir": true, "--inspect-publish-uid": true,
+		"--cpu-prof-dir": true, "--cpu-prof-name": true, "--cpu-prof-interval": true,
+		"--heap-prof-dir": true, "--heap-prof-name": true, "--heap-prof-interval": true,
+		"--report-dir": true, "--report-directory": true, "--report-filename": true, "--report-signal": true,
+		"--dns-result-order": true, "--trace-event-categories": true, "--trace-event-file-pattern": true,
+		"--v8-pool-size": true, "--es-module-specifier-resolution": true, "--experimental-specifier-resolution": true,
+		"--preload": true, "--cwd": true, "--config": true,
+	}
+	pythonFlagsWithArgument = map[string]bool{
+		"-W": true, "-X": true, "--check-hash-based-pycs": true,
+	}
+	shellFlagsWithArgument = map[string]bool{
+		"-o": true, "+o": true, "-O": true, "+O": true,
+		"--rcfile": true, "--init-file": true,
 	}
 )
+
+type interpreterFamily int
+
+const (
+	interpreterNone interpreterFamily = iota
+	interpreterNode
+	interpreterPython
+	interpreterShell
+)
+
+const maxTokenUnwrapDepth = 8
+
+func interpreterFamilyOf(base string) interpreterFamily {
+	if base == "" {
+		return interpreterNone
+	}
+	if nodeInterpreterBases[base] {
+		return interpreterNode
+	}
+	if pythonInterpreterBases[base] || reS4VersionedPython.MatchString(base) {
+		return interpreterPython
+	}
+	if shellInterpreterBases[base] || reS4ShellVariant.MatchString(base) {
+		return interpreterShell
+	}
+	return interpreterNone
+}
 
 func splitS4CmdlineTokens(cmdline string) []string {
 	if cmdline == "" {
@@ -579,11 +653,25 @@ func splitS4CmdlineTokens(cmdline string) []string {
 	return tokens
 }
 
+func tokensOf(entry AncestorProcess) []string {
+	if len(entry.Argv) > 0 {
+		return entry.Argv
+	}
+	return splitS4CmdlineTokens(entry.Cmdline)
+}
+
 func s4BaseName(token string) string {
 	if slash := strings.LastIndex(token, "/"); slash >= 0 {
 		return token[slash+1:]
 	}
 	return token
+}
+
+func isAgentRuntimeToken(token string) bool {
+	if token == "" {
+		return false
+	}
+	return agentRuntimeBases[s4BaseName(token)] || reAgentRuntime.MatchString(token)
 }
 
 func isS4ForbiddenToken(token string) bool {
@@ -607,143 +695,519 @@ func isS4EnvAssign(token string) bool {
 	return true
 }
 
-func unwrapEnvSplit(splitVal string, rest []string, depth int) []string {
-	merged := append([]string{"env"}, splitS4CmdlineTokens(splitVal)...)
-	merged = append(merged, rest...)
-	return unwrapEnvTokens(merged, depth+1)
+func isModuleFlagToken(token string) bool {
+	return token == "-m" || token == "--module"
 }
 
-func unwrapEnvLongOpt(tokens []string, i int, depth int) (nextIdx int, unwrapped []string, done bool) {
-	tok := tokens[i]
-	if tok == "--split-string" || (strings.HasPrefix(tok, "--spl") && !strings.Contains(tok, "=")) {
-		if i+1 >= len(tokens) {
-			return i, nil, true
-		}
-		return i, unwrapEnvSplit(tokens[i+1], tokens[i+2:], depth), true
+func moduleValueFromToken(token string) (string, bool) {
+	if strings.HasPrefix(token, "--module=") {
+		return token[len("--module="):], true
 	}
-	if strings.HasPrefix(tok, "--split-string=") || (strings.HasPrefix(tok, "--spl") && strings.Contains(tok, "=")) {
-		_, val, _ := strings.Cut(tok, "=")
-		return i, unwrapEnvSplit(val, tokens[i+1:], depth), true
+	if strings.HasPrefix(token, "-m=") {
+		return token[len("-m="):], true
 	}
-	if (strings.HasPrefix(tok, "--arg") || strings.HasPrefix(tok, "--un") || strings.HasPrefix(tok, "--ch")) && !strings.Contains(tok, "=") {
-		return i + 1, nil, false
+	if strings.HasPrefix(token, "-m") && len(token) > 2 {
+		return token[2:], true
 	}
-	return i, nil, false
+	return "", false
 }
 
-func unwrapEnvShortOpt(tokens []string, i int, depth int) (nextIdx int, unwrapped []string, done bool) {
-	cluster := tokens[i][1:]
-	for pos := 0; pos < len(cluster); pos++ {
-		switch cluster[pos] {
-		case 'a', 'u', 'C':
-			if pos+1 == len(cluster) {
-				return i + 1, nil, false
-			}
-			return i, nil, false
-		case 'S':
-			if pos+1 < len(cluster) {
-				return i, unwrapEnvSplit(cluster[pos+1:], tokens[i+1:], depth), true
-			}
-			if i+1 < len(tokens) {
-				return i, unwrapEnvSplit(tokens[i+1], tokens[i+2:], depth), true
-			}
-			return i, nil, true
-		}
-	}
-	return i, nil, false
+// GNU env(1) option model (aligned with go/jev-gate/identity.go).
+type envArgClass int
+
+const (
+	envArgNone envArgClass = iota
+	envArgRequired
+	envArgOptional
+	envArgTerminal
+)
+
+var envLongOptions = map[string]envArgClass{
+	"argv0":                envArgRequired,
+	"ignore-environment":   envArgNone,
+	"null":                 envArgNone,
+	"unset":                envArgRequired,
+	"chdir":                envArgRequired,
+	"split-string":         envArgRequired,
+	"block-signal":         envArgOptional,
+	"default-signal":       envArgOptional,
+	"ignore-signal":        envArgOptional,
+	"list-signal-handling": envArgNone,
+	"debug":                envArgNone,
+	"help":                 envArgTerminal,
+	"version":              envArgTerminal,
 }
 
-func unwrapEnvTokens(tokens []string, depth int) []string {
-	if depth >= 8 {
-		return nil
+func resolveEnvLongOption(name string) (string, envArgClass, bool) {
+	if class, exact := envLongOptions[name]; exact {
+		return name, class, true
 	}
-	endOpts := false
-	for i := 1; i < len(tokens); i++ {
-		tok := tokens[i]
-		if !endOpts {
-			if tok == "--" {
-				endOpts = true
-				continue
-			}
-			if tok == "-" {
-				continue
-			}
-			if strings.HasPrefix(tok, "--") {
-				next, out, done := unwrapEnvLongOpt(tokens, i, depth)
-				if done {
-					return out
-				}
-				i = next
-				continue
-			}
-			if strings.HasPrefix(tok, "-") && len(tok) > 1 {
-				next, out, done := unwrapEnvShortOpt(tokens, i, depth)
-				if done {
-					return out
-				}
-				i = next
-				continue
-			}
-			endOpts = true
+	var match string
+	var class envArgClass
+	matches := 0
+	for candidate, candidateClass := range envLongOptions {
+		if strings.HasPrefix(candidate, name) {
+			match = candidate
+			class = candidateClass
+			matches++
 		}
-		if isS4EnvAssign(tok) {
+	}
+	if matches == 1 {
+		return match, class, true
+	}
+	return "", 0, false
+}
+
+func envOnlyOperands(tail []string) bool {
+	operandPhase := false
+	for _, token := range tail {
+		if !operandPhase && (token == "--" || token == "-") {
+			operandPhase = true
 			continue
 		}
-		return tokens[i:]
+		if isS4EnvAssign(token) {
+			operandPhase = true
+			continue
+		}
+		return false
 	}
-	return nil
+	return true
 }
 
-func unwrapInterpreterScript(tokens []string) string {
-	for i := 1; i < len(tokens); i++ {
-		tok := tokens[i]
-		if tok == "--" || tok == "-m" || tok == "--module" {
-			if i+1 < len(tokens) {
-				return tokens[i+1]
+func envSplitString(str string) ([]string, bool) {
+	var args []string
+	var cur strings.Builder
+	sep := true
+	dq, sq := false, false
+	for i := 0; i < len(str); {
+		switch ch := str[i]; {
+		case ch == '\'':
+			if dq {
+				cur.WriteByte(ch)
+				i++
+				continue
 			}
-			return ""
-		}
-		if strings.HasPrefix(tok, "--module=") || strings.HasPrefix(tok, "-m=") {
-			_, val, _ := strings.Cut(tok, "=")
-			return val
-		}
-		if s4InlineTextFlags[tok] {
-			return ""
-		}
-		if s4ArgConsumingFlags[tok] {
+			sq = !sq
+			sep = false
 			i++
 			continue
+		case ch == '"':
+			if sq {
+				cur.WriteByte(ch)
+				i++
+				continue
+			}
+			dq = !dq
+			sep = false
+			i++
+			continue
+		case ch == ' ' || ch == '\t' || ch == '\n' || ch == '\v' || ch == '\f' || ch == '\r':
+			if sq || dq {
+				cur.WriteByte(ch)
+				i++
+				continue
+			}
+			if !sep {
+				args = append(args, cur.String())
+				cur.Reset()
+				sep = true
+			}
+			i++
+			continue
+		case ch == '#':
+			if sep {
+				return args, true
+			}
+			cur.WriteByte(ch)
+			i++
+			continue
+		case ch == '\\':
+			if sq && i+1 < len(str) && str[i+1] != '\\' && str[i+1] != '\'' {
+				cur.WriteByte(ch)
+				i++
+				continue
+			}
+			if i+1 >= len(str) {
+				return nil, false
+			}
+			switch next := str[i+1]; next {
+			case '"', '#', '$', '\'', '\\':
+				sep = false
+				cur.WriteByte(next)
+				i += 2
+				continue
+			case '_':
+				if !dq {
+					if !sep {
+						args = append(args, cur.String())
+						cur.Reset()
+						sep = true
+					}
+					i += 2
+					continue
+				}
+				sep = false
+				cur.WriteByte(' ')
+				i += 2
+				continue
+			case 'c':
+				if dq {
+					return nil, false
+				}
+				if !sep {
+					args = append(args, cur.String())
+				}
+				return args, true
+			case 'f':
+				sep = false
+				cur.WriteByte('\f')
+				i += 2
+				continue
+			case 'n':
+				sep = false
+				cur.WriteByte('\n')
+				i += 2
+				continue
+			case 'r':
+				sep = false
+				cur.WriteByte('\r')
+				i += 2
+				continue
+			case 't':
+				sep = false
+				cur.WriteByte('\t')
+				i += 2
+				continue
+			case 'v':
+				sep = false
+				cur.WriteByte('\v')
+				i += 2
+				continue
+			default:
+				return nil, false
+			}
+		case ch == '$':
+			if sq {
+				sep = false
+				cur.WriteByte(ch)
+				i++
+				continue
+			}
+			if i+2 < len(str) && str[i+1] == '{' &&
+				(str[i+2] == '_' || (str[i+2] >= 'A' && str[i+2] <= 'Z') || (str[i+2] >= 'a' && str[i+2] <= 'z')) {
+				end := i + 3
+				for end < len(str) && (str[end] == '_' ||
+					(str[end] >= '0' && str[end] <= '9') ||
+					(str[end] >= 'A' && str[end] <= 'Z') ||
+					(str[end] >= 'a' && str[end] <= 'z')) {
+					end++
+				}
+				if end < len(str) && str[end] == '}' {
+					sep = false
+					cur.WriteString(str[i : end+1])
+					i = end + 1
+					continue
+				}
+			}
+			return nil, false
+		default:
+			sep = false
+			cur.WriteByte(ch)
+			i++
 		}
-		if strings.HasPrefix(tok, "-") {
+	}
+	if dq || sq {
+		return nil, false
+	}
+	if !sep {
+		args = append(args, cur.String())
+	}
+	return args, true
+}
+
+func envCommandTokens(tail []string, depth int) ([]string, bool) {
+	if depth > maxTokenUnwrapDepth {
+		return nil, false
+	}
+	optionsDone := false
+	for len(tail) > 0 {
+		token := tail[0]
+		if !optionsDone && (token == "-" || token == "--") {
+			optionsDone = true
+			tail = tail[1:]
 			continue
 		}
-		return tok
+		if optionsDone || isS4EnvAssign(token) || !strings.HasPrefix(token, "-") {
+			if isS4EnvAssign(token) {
+				tail = tail[1:]
+				optionsDone = true
+				continue
+			}
+			return tail, true
+		}
+		if strings.HasPrefix(token, "--") {
+			name := token[2:]
+			inline := ""
+			hasInline := false
+			if eq := strings.Index(name, "="); eq >= 0 {
+				inline, name, hasInline = name[eq+1:], name[:eq], true
+			}
+			if name == "" {
+				return nil, false
+			}
+			resolved, class, ok := resolveEnvLongOption(name)
+			if !ok {
+				return nil, false
+			}
+			switch class {
+			case envArgTerminal:
+				return nil, false
+			case envArgNone:
+				if hasInline {
+					return nil, false
+				}
+				if resolved == "null" {
+					if envOnlyOperands(tail[1:]) {
+						return nil, true
+					}
+					return nil, false
+				}
+				tail = tail[1:]
+				continue
+			case envArgOptional:
+				tail = tail[1:]
+				continue
+			default: // envArgRequired
+				if hasInline {
+					if resolved == "split-string" {
+						pieces, ok := envSplitString(inline)
+						if !ok {
+							return nil, false
+						}
+						tail = append(pieces, tail[1:]...)
+						continue
+					}
+					tail = tail[1:]
+					continue
+				}
+				if len(tail) < 2 {
+					return nil, false
+				}
+				if resolved == "split-string" {
+					pieces, ok := envSplitString(tail[1])
+					if !ok {
+						return nil, false
+					}
+					tail = append(pieces, tail[2:]...)
+					continue
+				}
+				tail = tail[2:]
+				continue
+			}
+		}
+		cluster := token
+		consume := 1
+		for pos := 1; pos < len(cluster); pos++ {
+			switch cluster[pos] {
+			case 'i', 'v':
+				continue
+			case '0':
+				if envOnlyOperands(tail[1:]) {
+					return nil, true
+				}
+				return nil, false
+			case 'a', 'u', 'C':
+				if pos+1 < len(cluster) {
+					pos = len(cluster)
+					continue
+				}
+				if len(tail) < 2 {
+					return nil, false
+				}
+				consume = 2
+				pos = len(cluster)
+			case 'S':
+				if pos+1 < len(cluster) {
+					pieces, ok := envSplitString(cluster[pos+1:])
+					if !ok {
+						return nil, false
+					}
+					tail = append(pieces, tail[1:]...)
+				} else if len(tail) >= 2 {
+					pieces, ok := envSplitString(tail[1])
+					if !ok {
+						return nil, false
+					}
+					tail = append(pieces, tail[2:]...)
+				} else {
+					return nil, false
+				}
+				optionsDone = false
+				consume = 0
+				pos = len(cluster)
+			default:
+				return nil, false
+			}
+		}
+		tail = tail[consume:]
 	}
-	return ""
+	return nil, true
+}
+
+func unwrapEnvLoop(tokens []string, depth int) ([]string, int, bool) {
+	for len(tokens) > 0 {
+		if s4BaseName(tokens[0]) == "env" {
+			if depth > maxTokenUnwrapDepth {
+				return nil, depth, false
+			}
+			residual, ok := envCommandTokens(tokens[1:], depth)
+			if !ok || len(residual) == 0 {
+				return nil, depth, false
+			}
+			tokens = residual
+			depth++
+			continue
+		}
+		if isS4EnvAssign(tokens[0]) {
+			tokens = tokens[1:]
+			continue
+		}
+		return tokens, depth, true
+	}
+	return nil, depth, false
+}
+
+func unwrapInterpreterTail(tokens []string, family interpreterFamily) (tail []string, isModule bool, ok bool) {
+	base := s4BaseName(tokens[0])
+	for index := 1; index < len(tokens); index++ {
+		token := tokens[index]
+		if token == "--" {
+			if index+1 < len(tokens) {
+				return tokens[index+1:], false, true
+			}
+			return nil, false, false
+		}
+		switch family {
+		case interpreterNode:
+			if nodeInlineTextFlags[token] ||
+				strings.HasPrefix(token, "--eval=") || strings.HasPrefix(token, "--print=") ||
+				strings.HasPrefix(token, "-e=") || strings.HasPrefix(token, "-p=") {
+				return nil, false, false
+			}
+			if nodeFlagsWithArgument[token] || (base == "bun" && token == "-c") {
+				index++
+				continue
+			}
+			if strings.HasPrefix(token, "-") {
+				continue
+			}
+			return tokens[index:], false, true
+		case interpreterPython:
+			if isModuleFlagToken(token) {
+				if index+1 < len(tokens) {
+					return []string{tokens[index+1]}, true, true
+				}
+				return nil, false, false
+			}
+			if value, hasMod := moduleValueFromToken(token); hasMod {
+				return []string{value}, true, true
+			}
+			if pythonInlineTextFlags[token] ||
+				strings.HasPrefix(token, "-c") || strings.HasPrefix(token, "--command=") {
+				return nil, false, false
+			}
+			if pythonFlagsWithArgument[token] {
+				index++
+				continue
+			}
+			if strings.HasPrefix(token, "-") {
+				continue
+			}
+			return tokens[index:], false, true
+		case interpreterShell:
+			if shellInlineTextFlags[token] || strings.HasPrefix(token, "--command=") {
+				return nil, false, false
+			}
+			if shellFlagsWithArgument[token] {
+				index++
+				continue
+			}
+			if strings.HasPrefix(token, "--") {
+				continue
+			}
+			if (strings.HasPrefix(token, "-") || strings.HasPrefix(token, "+")) && len(token) > 1 {
+				cluster := token[1:]
+				if strings.HasPrefix(token, "-") && strings.ContainsAny(cluster, "cs") {
+					return nil, false, false
+				}
+				last := cluster[len(cluster)-1]
+				if last == 'o' || last == 'O' {
+					index++
+				}
+				continue
+			}
+			return tokens[index:], false, true
+		}
+	}
+	return nil, false, false
+}
+
+func matchExecutableTokens(tokens []string, match func(string) bool, depth int) bool {
+	for depth <= maxTokenUnwrapDepth && len(tokens) > 0 {
+		unwrapped, nextDepth, ok := unwrapEnvLoop(tokens, depth)
+		if !ok || len(unwrapped) == 0 {
+			return false
+		}
+		tokens = unwrapped
+		depth = nextDepth
+		if match(tokens[0]) {
+			return true
+		}
+		family := interpreterFamilyOf(s4BaseName(tokens[0]))
+		if family == interpreterNone {
+			return false
+		}
+		tail, isModule, ok := unwrapInterpreterTail(tokens, family)
+		if !ok || len(tail) == 0 {
+			return false
+		}
+		if isModule {
+			return match(tail[0])
+		}
+		tokens = tail
+		depth++
+	}
+	return false
+}
+
+func isAgentRuntimeTokens(tokens []string) bool {
+	return matchExecutableTokens(tokens, isAgentRuntimeToken, 0)
+}
+
+// IsAgentRuntimeCmdline determines if a cmdline indicates an agent runtime process
+// (pi, pig, claude/claude-code/claude-pty, or env/interpreter-wrapped runtime).
+func IsAgentRuntimeCmdline(cmdline string) bool {
+	if cmdline == "" {
+		return false
+	}
+	return isAgentRuntimeTokens(splitS4CmdlineTokens(cmdline))
+}
+
+func isS4ForbiddenAncestorTokens(tokens []string) bool {
+	if len(tokens) == 0 {
+		// Fail closed on empty/unreadable ancestor cmdline.
+		return true
+	}
+	return matchExecutableTokens(tokens, isS4ForbiddenToken, 0)
 }
 
 // isS4ForbiddenAncestorCmdline detects any active agent or dispatch runtime in
-// intermediate S4 ancestors (hostIndex anchoring continues to use IsAgentRuntimeCmdline).
+// intermediate S4 ancestors (fail-closed on empty cmdline).
 func isS4ForbiddenAncestorCmdline(cmdline string) bool {
-	if IsAgentRuntimeCmdline(cmdline) {
+	if strings.TrimSpace(cmdline) == "" {
 		return true
 	}
-	tokens := splitS4CmdlineTokens(cmdline)
-	for depth := 0; depth < 8 && len(tokens) > 0; depth++ {
-		if isS4ForbiddenToken(tokens[0]) {
-			return true
-		}
-		base := s4BaseName(tokens[0])
-		if base == "env" {
-			tokens = unwrapEnvTokens(tokens, depth)
-			continue
-		}
-		if s4InterpreterBases[base] || reS4VersionedPython.MatchString(base) || reS4ShellVariant.MatchString(base) {
-			return isS4ForbiddenToken(unwrapInterpreterScript(tokens))
-		}
-		break
-	}
-	return false
+	return isS4ForbiddenAncestorTokens(splitS4CmdlineTokens(cmdline))
 }
 
 // ArgvCache caches parsed arguments from PIG_HARNESS_ARGV_FILE across turns within a session.
@@ -907,6 +1371,67 @@ func negativeEnvMarker(env map[string]string) (string, bool) {
 	return "", false
 }
 
+// StripPromptArgTokens removes prompt-carrying flags (-i/-p/--prompt/--print)
+// and the prompt text argument each consumes, so main-agent prompt text that
+// mentions "--agent", "--name role-", or "/tmp/dispatch-..." is not mistaken
+// for a subagent launch marker. Aligned with go/jev-gate/identity.go.
+func StripPromptArgTokens(tokens []string) []string {
+	structural := make([]string, 0, len(tokens))
+	for index := 0; index < len(tokens); index++ {
+		token := tokens[index]
+		if token == "-i" || token == "-p" || token == "--prompt" || token == "--print" {
+			if index+1 < len(tokens) {
+				next := tokens[index+1]
+				if !strings.HasPrefix(next, "@") &&
+					(!strings.HasPrefix(next, "-") || strings.HasPrefix(next, "---")) {
+					index++
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(token, "-i=") || strings.HasPrefix(token, "-p=") ||
+			strings.HasPrefix(token, "--prompt=") || strings.HasPrefix(token, "--print=") {
+			continue
+		}
+		structural = append(structural, token)
+	}
+	return structural
+}
+
+// HasSubagentCliFlags reports whether argv carries a dispatch launch marker:
+// --agent <val> / --agent=*, --name role-* / --name=role-*, or a token
+// containing /tmp/herdr-role-sessions or /tmp/dispatch-. Prompt args are
+// stripped first.
+func HasSubagentCliFlags(tokens []string) bool {
+	_, hit := argvMarkerDescription(tokens)
+	return hit
+}
+
+func argvMarkerDescription(args []string) (string, bool) {
+	tokens := StripPromptArgTokens(args)
+	for index, token := range tokens {
+		if token == "--agent" && index+1 < len(tokens) {
+			return "argv has --agent", true
+		}
+		if strings.HasPrefix(token, "--agent=") {
+			return "argv has --agent", true
+		}
+		if token == "--name" && index+1 < len(tokens) && strings.HasPrefix(tokens[index+1], "role-") {
+			return "argv has --name role-", true
+		}
+		if strings.HasPrefix(token, "--name=role-") {
+			return "argv has --name role-", true
+		}
+		if strings.Contains(token, "/tmp/herdr-role-sessions") {
+			return "argv has /tmp/herdr-role-sessions", true
+		}
+		if strings.Contains(token, "/tmp/dispatch-") {
+			return "argv has /tmp/dispatch-", true
+		}
+	}
+	return "", false
+}
+
 // SubagentLaunchMarker inspects environment and argv for negative markers.
 // If any matches, returns the marker description and true (immediately subagent).
 func SubagentLaunchMarker(getenv func(string) string, args []string) (string, bool) {
@@ -922,15 +1447,8 @@ func SubagentLaunchMarker(getenv func(string) string, args []string) (string, bo
 	if strings.TrimSpace(getenv("PI_ROLE")) != "" {
 		return "PI_ROLE is set", true
 	}
-	argv := strings.Join(args, " ")
-	if strings.Contains(argv, "--name role-") {
-		return "argv has --name role-", true
-	}
-	if strings.Contains(argv, "/tmp/herdr-role-sessions") {
-		return "argv has /tmp/herdr-role-sessions", true
-	}
-	if strings.Contains(argv, "/tmp/dispatch-") {
-		return "argv has /tmp/dispatch-", true
+	if marker, hit := argvMarkerDescription(args); hit {
+		return marker, true
 	}
 	return "", false
 }
@@ -943,6 +1461,7 @@ type IdentityEnv struct {
 	Timeout     time.Duration
 	ReadStat    func(int) (int, bool)
 	ReadCmdline func(int) string
+	ReadArgv    func(int) []string
 	ReadEnviron func(int) map[string]string
 	// Environ lists the process environment as "KEY=VALUE" entries. It is only used to
 	// enumerate PIG_EXT_SOCKET_<NAME> keys, whose names are not known in advance; every
@@ -1011,6 +1530,7 @@ func DefaultIdentityEnv() IdentityEnv {
 		Timeout:       IdentityQueryTimeout,
 		ReadStat:      ReadProcPpid,
 		ReadCmdline:   ReadProcCmdline,
+		ReadArgv:      ReadProcArgv,
 		ReadEnviron:   ReadProcEnviron,
 		Environ:       os.Environ,
 		HcSocketPath:  HcSocketFile,
@@ -1090,7 +1610,7 @@ func describeAncestorChain(chain []AncestorProcess) string {
 //   - fused form (none of those): self is the host; an unrecognisable self cmdline
 //     -> fail-closed subagent.
 func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
-	customProcReaders := env.ReadStat != nil || env.ReadCmdline != nil
+	customProcReaders := env.ReadStat != nil || env.ReadCmdline != nil || env.ReadArgv != nil
 	if env.Getenv == nil {
 		env.Getenv = os.Getenv
 	}
@@ -1099,6 +1619,9 @@ func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
 	}
 	if env.ReadCmdline == nil {
 		env.ReadCmdline = ReadProcCmdline
+	}
+	if env.ReadArgv == nil && !customProcReaders {
+		env.ReadArgv = ReadProcArgv
 	}
 	if env.ReadEnviron == nil && !customProcReaders {
 		env.ReadEnviron = ReadProcEnviron
@@ -1162,10 +1685,16 @@ func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
 	}
 	shellPID = info.PID
 
-	// S3: /proc ancestry chain must contain shellPID
-	chain := readAncestorChainWithEnv(env.PID, IdentityAncestorMaxHops, env.ReadStat, env.ReadCmdline, env.ReadEnviron)
+	// S3: /proc ancestry chain must contain shellPID, and every hop up to the
+	// shell must have a readable cmdline/argv (empty cmdline fails closed).
+	chain := readAncestorChainFull(env.PID, IdentityAncestorMaxHops, env.ReadStat, env.ReadCmdline, env.ReadArgv, env.ReadEnviron)
 	if len(chain) == 0 {
 		return failClosed("S3: /proc ancestry for this process is unreadable")
+	}
+	for idx := range chain {
+		if len(chain[idx].Argv) == 0 {
+			chain[idx].Argv = splitS4CmdlineTokens(chain[idx].Cmdline)
+		}
 	}
 
 	shellIndex := -1
@@ -1178,57 +1707,15 @@ func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
 	if shellIndex < 0 {
 		return failClosed(fmt.Sprintf("S3: terminal %s shell_pid=%d is not in this process ancestry [%s]", termID, shellPID, describeAncestorChain(chain)))
 	}
-
-	// Host process topology determination.
-	// Based on PiG architecture (ref/PiG/coding/extension/host/subprocess/host.go:3106 connectExt):
-	// 1. Subprocess form: PiG does not run the extension inside the host process. An isolated
-	//    extension process gets PIG_EXT_SOCKET (host.go:3189); a packed cell process gets one
-	//    PIG_EXT_SOCKET_<NAME> per member and no PIG_EXT_SOCKET (packed_go.go:422, doc.go:11-12),
-	//    plus PIG_EXT_PACKED_CELL / PIG_EXT_ACTIVE_MEMBERS (packed_go.go:495-497). Here chain[0]
-	//    is the extension (or the packed-cell runner) and its agent-runtime ancestor
-	//    (pi/pig/claude) is the host.
-	// 2. Fused (D31) / in-process form: the extension factory runs inside the host process
-	//    itself via an in-memory pipe (inProcServe, host.go:3107) with none of those variables.
-	//    Here chain[0] is the host process.
-	//
-	// Primary discriminator: DetectSubprocessForm, which must cover the packed cell shape --
-	// Go extensions run as packed cell members by default, so checking PIG_EXT_SOCKET alone
-	// leaves the packed runner unrecognisable and flips the real main agent to subagent.
-	// Terminal naming never participates, and the former "len(chain) >= 2" fallback is gone:
-	// inferring the host from chain length alone mis-anchors the scan window and let
-	// topologies such as "ext -> sh -> pi -> bash" be read as subagent.
-	subprocessForm, subprocessProof := DetectSubprocessForm(env.Getenv, env.Environ)
-
-	hostIndex := -1
-	if subprocessForm {
-		// Walk upward from self and take the FIRST agent-runtime cmdline as the host.
-		// The scan is bounded by the terminal shell: an agent runtime that only
-		// appears above the terminal shell cannot be this session's host.
-		for idx := 0; idx < shellIndex; idx++ {
-			if IsAgentRuntimeCmdline(chain[idx].Cmdline) {
-				hostIndex = idx
-				break
-			}
+	for hop := 0; hop <= shellIndex; hop++ {
+		entry := chain[hop]
+		if len(entry.Argv) == 0 && strings.TrimSpace(entry.Cmdline) == "" {
+			return failClosed(fmt.Sprintf("S3: ancestor pid=%d at hop=%d has an empty or unreadable cmdline", entry.PID, hop))
 		}
-		if hostIndex < 0 {
-			return failClosed(fmt.Sprintf("S3: no agent-runtime ancestor for subprocess pid=%d below terminal shell pid=%d (form: %s) [%s]", chain[0].PID, shellPID, subprocessProof, describeAncestorChain(chain)))
-		}
-	} else {
-		// Fused form: self is the host; an unrecognisable cmdline cannot be proven to be one.
-		if !IsAgentRuntimeCmdline(chain[0].Cmdline) {
-			return failClosed(fmt.Sprintf("S3: fused form but self pid=%d cmdline %q is not an agent runtime [%s]", chain[0].PID, chain[0].Cmdline, describeAncestorChain(chain)))
-		}
-		hostIndex = 0
 	}
 
-	if shellIndex < hostIndex {
-		return failClosed(fmt.Sprintf("S3: terminal shell_pid=%d at hop=%d is below host pid=%d at hop=%d (shell is a descendant of this process's host)", shellPID, shellIndex, chain[hostIndex].PID, hostIndex))
-	}
-	if shellIndex == hostIndex {
-		return failClosed(fmt.Sprintf("S3: terminal shell_pid=%d at hop=%d is the same process as host pid=%d (expected a strict ancestor, got self)", shellPID, shellIndex, chain[hostIndex].PID))
-	}
-
-	// S4a: scan hops 0..shellIndex-1 for negative environment markers (DISPATCH_ROLE, PI_SUBAGENT=1, PI_ROLE).
+	// S4a: scan hops 0..shellIndex-1 for negative environment markers and
+	// subagent CLI flags (with prompt argument tokens stripped).
 	for hop := 0; hop < shellIndex; hop++ {
 		ancestor := chain[hop]
 		ancestorEnv := ancestor.Env
@@ -1242,15 +1729,61 @@ func ResolveAgentIdentityWithEnv(env IdentityEnv) (bool, string) {
 		if marker, hit := negativeEnvMarker(ancestorEnv); hit {
 			return failClosed(fmt.Sprintf("S4: ancestor pid=%d at hop=%d has %s", ancestor.PID, hop, marker))
 		}
+		if HasSubagentCliFlags(tokensOf(ancestor)) {
+			cmd := ancestor.Cmdline
+			if cmd == "" {
+				cmd = strings.Join(ancestor.Argv, " ")
+			}
+			if len(cmd) > 60 {
+				cmd = cmd[:60]
+			}
+			return failClosed(fmt.Sprintf("S4: subagent CLI flag in ancestor pid=%d %q", ancestor.PID, cmd))
+		}
 	}
 
-	// S4b: between host and shell_pid, no agent or dispatch runtime
-	// (pi/pig/claude/agy/antigravity/codex/grok/dispatch-agent) may appear.
-	// Skips the host itself (starting from hostIndex + 1), scanning only intermediate ancestors.
-	for hop := hostIndex + 1; hop < shellIndex; hop++ {
+	// Host process topology determination.
+	subprocessForm, subprocessProof := DetectSubprocessForm(env.Getenv, env.Environ)
+
+	hostIndex := -1
+	if subprocessForm {
+		// Walk upward from self and take the FIRST agent-runtime ancestor as the host.
+		for idx := 0; idx < shellIndex; idx++ {
+			if isAgentRuntimeTokens(tokensOf(chain[idx])) {
+				hostIndex = idx
+				break
+			}
+		}
+		if hostIndex < 0 {
+			return failClosed(fmt.Sprintf("S3: no agent-runtime ancestor for subprocess pid=%d below terminal shell pid=%d (form: %s) [%s]", chain[0].PID, shellPID, subprocessProof, describeAncestorChain(chain)))
+		}
+	} else {
+		// Fused form: self is the host; an unrecognisable cmdline cannot be proven to be one.
+		if !isAgentRuntimeTokens(tokensOf(chain[0])) {
+			return failClosed(fmt.Sprintf("S3: fused form but self pid=%d cmdline %q is not an agent runtime [%s]", chain[0].PID, chain[0].Cmdline, describeAncestorChain(chain)))
+		}
+		hostIndex = 0
+	}
+
+	if shellIndex < hostIndex {
+		return failClosed(fmt.Sprintf("S3: terminal shell_pid=%d at hop=%d is below host pid=%d at hop=%d (shell is a descendant of this process's host)", shellPID, shellIndex, chain[hostIndex].PID, hostIndex))
+	}
+	if shellIndex == hostIndex {
+		return failClosed(fmt.Sprintf("S3: terminal shell_pid=%d at hop=%d is the same process as host pid=%d (expected a strict ancestor, got self)", shellPID, shellIndex, chain[hostIndex].PID))
+	}
+
+	// S4b: between hop 0 and shell_pid, no other agent or dispatch runtime
+	// (pi/pig/claude/agy/antigravity/codex/grok/dispatch-agent) may appear
+	// besides the resolved host itself.
+	for hop := 0; hop < shellIndex; hop++ {
+		if hop == hostIndex {
+			continue
+		}
 		ancestor := chain[hop]
-		if isS4ForbiddenAncestorCmdline(ancestor.Cmdline) {
+		if isS4ForbiddenAncestorTokens(tokensOf(ancestor)) {
 			cmd := ancestor.Cmdline
+			if cmd == "" {
+				cmd = strings.Join(ancestor.Argv, " ")
+			}
 			if len(cmd) > 60 {
 				cmd = cmd[:60]
 			}

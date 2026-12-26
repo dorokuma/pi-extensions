@@ -673,9 +673,16 @@ func runTouched(page int, view *RecallView) string {
 	loaded := view.Load(false)
 	touched := GetTouchedFiles(loaded.RawMessages, loaded.Rendered)
 	text := FormatTouchedOutput(touched, page, TouchedPageSize, "")
+	if len(touched) == 0 {
+		return text
+	}
+	totalPages := ceilDiv(len(touched), TouchedPageSize)
 	currentPage := page
 	if currentPage < 1 {
 		currentPage = 1
+	}
+	if currentPage > totalPages {
+		currentPage = totalPages
 	}
 	start := (currentPage - 1) * TouchedPageSize
 	if start > len(touched) {

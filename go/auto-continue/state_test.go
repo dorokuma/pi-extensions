@@ -971,6 +971,12 @@ func TestCommandMax(t *testing.T) {
 		{args: "max 21", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
 		{args: "max abc", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
 		{args: "max inf", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
+		{args: "max NaN", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
+		{args: "max   NaN  ", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
+		{args: "max +NaN", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
+		{args: "max -NaN", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
+		{args: "max Infinity", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
+		{args: "max -Infinity", wantMax: 20, wantNotify: "[auto-continue] max 需要 1–20", wantLevel: "warning"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.args, func(t *testing.T) {

@@ -114,6 +114,10 @@ type runtimeState struct {
 	// the ToolRenderer has drawn. When a tool joins a group, sibling cards are
 	// invalidated so only the group's display tool keeps painting.
 	toolCardInvalidate map[string]func()
+	// unsubTerminalInput holds the unsubscribe callback returned by the last
+	// ui.onTerminalInput registration so repeated session_start events do not
+	// stack duplicate listeners.
+	unsubTerminalInput func()
 }
 
 // createRuntimeState is createRuntimeState (L9-46).

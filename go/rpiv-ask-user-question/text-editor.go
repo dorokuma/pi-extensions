@@ -21,6 +21,7 @@ package rpivaskuserquestion
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Cursor is a line/column position (UTF-16 offsets in the TS original; byte
@@ -244,22 +245,38 @@ func (e *TextEditor) moveRight() {
 	}
 }
 
-// moveUp moves the cursor up a line, clamping the column.
+// clampToRuneStart clamps byte offset col into [0, len(line)] and backs up
+// over any UTF-8 continuation bytes so the cursor always lands on a valid rune
+// boundary.
+func clampToRuneStart(line string, col int) int {
+	if col <= 0 {
+		return 0
+	}
+	if col >= len(line) {
+		return len(line)
+	}
+	for col > 0 && !utf8.RuneStart(line[col]) {
+		col--
+	}
+	return col
+}
+
+// moveUp moves the cursor up a line, clamping the column to a valid UTF-8 rune start.
 func (e *TextEditor) moveUp() {
 	if e.cursor.Line == 0 {
 		return
 	}
 	e.cursor.Line--
-	e.cursor.Col = minInt(e.cursor.Col, len(e.lines[e.cursor.Line]))
+	e.cursor.Col = clampToRuneStart(e.lines[e.cursor.Line], e.cursor.Col)
 }
 
-// moveDown moves the cursor down a line, clamping the column.
+// moveDown moves the cursor down a line, clamping the column to a valid UTF-8 rune start.
 func (e *TextEditor) moveDown() {
 	if e.cursor.Line >= len(e.lines)-1 {
 		return
 	}
 	e.cursor.Line++
-	e.cursor.Col = minInt(e.cursor.Col, len(e.lines[e.cursor.Line]))
+	e.cursor.Col = clampToRuneStart(e.lines[e.cursor.Line], e.cursor.Col)
 }
 
 // deleteBackward removes the character before the cursor (joining lines at the

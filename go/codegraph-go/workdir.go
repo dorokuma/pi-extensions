@@ -99,16 +99,17 @@ func findMarkerRoot(start string) string {
 	}
 	return ""
 }
+
+// configFilePath returns only the trusted global configuration path
+// ($CODEGRAPH_CONFIG or ~/.config/codegraph/config.yaml). Untrusted workspace
+// files (./codegraph-config.yaml) are deliberately never consulted so a
+// third-party repository cannot expand allowedRoots() or hijack resolveWorkdir().
 func configFilePath() string {
 	if e := os.Getenv("CODEGRAPH_CONFIG"); e != "" {
 		if exists(e) {
 			return e
 		}
 		diagLog(fmt.Sprintf("$CODEGRAPH_CONFIG=%s 不存在，跳过并继续默认查找（与二进制 ConfigPath 一致）", e))
-	}
-	local := normPath("./codegraph-config.yaml")
-	if exists(local) {
-		return local
 	}
 	if h := homeDir(); h != "" {
 		p := filepath.Join(h, ".config", "codegraph", "config.yaml")

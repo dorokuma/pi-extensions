@@ -884,3 +884,43 @@ func TestNonRootHomeAndWorkspacePathResolution(t *testing.T) {
 		t.Fatalf("--repo-root . inside .wt worktree failed (rc=%d):\nout=%s\nerr=%s", rcDot, outDot, errDot)
 	}
 }
+
+func TestRegistryNeverWriteEnforcedWithHardNeverWrite(t *testing.T) {
+	reg := &Registry{
+		SchemaVersion: 1,
+		NeverWrite:    []string{"custom-protected.ts"},
+		Extensions: []Extension{
+			{Name: "custom-protected", Category: "hosted", Managed: "this-repo", DestFile: "custom-protected.ts"},
+			{Name: "herdr-agent-state", Category: "hosted", Managed: "this-repo", DestFile: "herdr-agent-state.ts"},
+			{Name: "normal-ext", Category: "hosted", Managed: "this-repo", DestFile: "normal-ext.ts"},
+		},
+	}
+
+	if !reg.isNeverWrite("custom-protected.ts") {
+		t.Fatal("reg.isNeverWrite must honour r.NeverWrite entries")
+	}
+	if !reg.isNeverWrite("/some/dir/custom-protected.ts") {
+		t.Fatal("reg.isNeverWrite must also match basename of r.NeverWrite entries")
+	}
+	if !reg.isNeverWrite("herdr-agent-state.ts") {
+		t.Fatal("reg.isNeverWrite must still enforce hardNeverWrite even when not repeated in JSON")
+	}
+	if reg.isNeverWrite("normal-ext.ts") {
+		t.Fatal("normal-ext.ts must not be blocked")
+	}
+
+	installable := reg.installableExtensions()
+	if len(installable) != 1 || installable[0].Name != "normal-ext" {
+		t.Fatalf("installableExtensions() = %+v, want only normal-ext", installable)
+	}
+
+	// Verify app.refuseIfNeverWrite rejects custom-protected.ts from r.NeverWrite.
+	var errOut bytes.Buffer
+	a := &app{reg: reg, stderr: &errOut}
+	if err := a.refuseIfNeverWrite("custom-protected.ts"); err == nil {
+		t.Fatal("refuseIfNeverWrite must block entries from r.NeverWrite")
+	}
+	if err := a.refuseIfNeverWrite("normal-ext.ts"); err != nil {
+		t.Fatalf("refuseIfNeverWrite unexpectedly blocked normal-ext.ts: %v", err)
+	}
+}

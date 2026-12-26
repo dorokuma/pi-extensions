@@ -169,25 +169,37 @@ func Send(eventName string, event map[string]any, ctx sdk.Context, extra map[str
 }
 
 // lastAssistantMessage carries the text agent_end remembered for the
-// agent_settled event that follows it (TS: the `lastAssistantMessage` closure
-// variable, L802-812).
+// agent_settled event that follows it, isolated per sessionID so concurrent or
+// multi-session runs cannot overwrite each other.
 type lastAssistantMessage struct {
-	mu   sync.Mutex
-	text string
+	mu        sync.Mutex
+	bySession map[string]string
 }
 
-func (m *lastAssistantMessage) set(text string) {
+func (m *lastAssistantMessage) set(id, text string) {
 	m.mu.Lock()
-	m.text = text
+	if m.bySession == nil {
+		m.bySession = map[string]string{}
+	}
+	m.bySession[id] = text
 	m.mu.Unlock()
 }
 
-func (m *lastAssistantMessage) take() string {
+func (m *lastAssistantMessage) take(id string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	text := m.text
-	m.text = ""
+	if m.bySession == nil {
+		return ""
+	}
+	text := m.bySession[id]
+	delete(m.bySession, id)
 	return text
+}
+
+func (m *lastAssistantMessage) delete(id string) {
+	m.mu.Lock()
+	delete(m.bySession, id)
+	m.mu.Unlock()
 }
 
 // lastAssistantMessageIn scans messages backwards for the last assistant
@@ -238,15 +250,22 @@ func Extension() *sdk.Extension {
 
 	// agent_end fires after each low-level run; Pi may still retry, compact or
 	// continue with queued follow-ups, so only the settled event publishes.
-	e.OnEvent(sdk.EventAgentEnd, func(_ sdk.Context, event map[string]any) (any, error) {
+	e.OnEvent(sdk.EventAgentEnd, func(ctx sdk.Context, event map[string]any) (any, error) {
+		if sessionIsHeadless(event) {
+			return nil, nil
+		}
 		if text, found := lastAssistantMessageIn(event["messages"]); found {
-			remembered.set(text)
+			remembered.set(sessionID(event, ctx), text)
 		}
 		return nil, nil
 	})
 
 	e.OnEvent(sdk.EventAgentSettled, func(ctx sdk.Context, event map[string]any) (any, error) {
-		Send("AgentEnd", event, ctx, map[string]any{"last_assistant_message": remembered.take()})
+		if sessionIsHeadless(event) {
+			return nil, nil
+		}
+		id := sessionID(event, ctx)
+		Send("AgentEnd", event, ctx, map[string]any{"last_assistant_message": remembered.take(id)})
 		return nil, nil
 	})
 
@@ -254,6 +273,9 @@ func Extension() *sdk.Extension {
 	// returned flushSends(1000) promise does: without it the process exits
 	// before the socket even connects and the session never ends in Moshi.
 	e.OnEvent(sdk.EventSessionShutdown, func(ctx sdk.Context, event map[string]any) (any, error) {
+		if !sessionIsHeadless(event) {
+			remembered.delete(sessionID(event, ctx))
+		}
 		Send("SessionEnd", event, ctx, nil)
 		FlushSends(ShutdownFlushTimeout)
 		return nil, nil

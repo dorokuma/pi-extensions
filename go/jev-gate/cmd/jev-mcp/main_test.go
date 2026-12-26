@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -882,24 +883,34 @@ func TestHelperProcessSchemaWrite(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	wbFile, err := os.OpenFile(target+".wb."+writer, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		os.Exit(6)
+	}
+	defer wbFile.Close()
+	weFile, err := os.OpenFile(target+".we."+writer, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		os.Exit(6)
+	}
+	defer weFile.Close()
+	var counterBuf [8]byte
 	for round := 0; round < rounds; round++ {
 		content, _ := json.Marshal(map[string]any{
 			"name":        "jev_check",
 			"description": fmt.Sprintf("stale-w%s-r%d", writer, round),
 			"parameters":  map[string]any{"type": "object", "properties": map[string]any{}},
 		})
-		// The write-begin marker lands BEFORE the atomic write and the write-end
-		// marker lands right after it: a parent reader sees a NEW .wb.* file
-		// between the wbBefore and wbAfter globs bracketing one os.ReadFile only
-		// while a write began inside that bracket, and sees at least one .we.*
-		// file only once a write has completed — together they keep pure
-		// pre/post-phase static reads out of OVERLAP_READS. Cheap: empty files
-		// are enough.
-		_ = os.WriteFile(fmt.Sprintf("%s.wb.%s.%d", target, writer, round), nil, 0o600)
+		// Update this writer's single fixed-size counter file before and after
+		// writeFileAtomic (O(1) directory size, no O(N) filepath.Glob bloat):
+		// parent readers sum the per-writer counters before/after os.ReadFile
+		// to prove a write began inside the read bracket while write activity
+		// was live.
+		binary.LittleEndian.PutUint64(counterBuf[:], uint64(round+1))
+		_, _ = wbFile.WriteAt(counterBuf[:], 0)
 		if err := writeFileAtomic(target, content, 0o644); err != nil {
 			os.Exit(3)
 		}
-		_ = os.WriteFile(fmt.Sprintf("%s.we.%s.%d", target, writer, round), nil, 0o600)
+		_, _ = weFile.WriteAt(counterBuf[:], 0)
 		if round == 0 {
 			// The first successful write is done: the target file now exists
 			// and will never disappear again (rename only replaces it).
@@ -979,6 +990,52 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 	var onceProcsDone sync.Once
 	closeProcsDone := func() { onceProcsDone.Do(func() { close(procsDone) }) }
 
+	// Pre-create and open one 8-byte counter file per writer for write-begin
+	// (.wb.<i>) and write-end (.we.<i>). Keeping a constant number of files
+	// eliminates O(N) directory-glob degradation so both race and non-race runs
+	// sample thousands of concurrent reads reliably.
+	wbFiles := make([]*os.File, writers)
+	weFiles := make([]*os.File, writers)
+	var zeroBuf [8]byte
+	for i := 0; i < writers; i++ {
+		wbPath := fmt.Sprintf("%s.wb.%d", target, i)
+		wePath := fmt.Sprintf("%s.we.%d", target, i)
+		if err := os.WriteFile(wbPath, zeroBuf[:], 0o600); err != nil {
+			t.Fatalf("init %s: %v", wbPath, err)
+		}
+		if err := os.WriteFile(wePath, zeroBuf[:], 0o600); err != nil {
+			t.Fatalf("init %s: %v", wePath, err)
+		}
+		fb, err := os.Open(wbPath)
+		if err != nil {
+			t.Fatalf("open %s: %v", wbPath, err)
+		}
+		wbFiles[i] = fb
+		fe, err := os.Open(wePath)
+		if err != nil {
+			t.Fatalf("open %s: %v", wePath, err)
+		}
+		weFiles[i] = fe
+	}
+	sumCounterFiles := func(files []*os.File) uint64 {
+		var total uint64
+		var buf [8]byte
+		for _, f := range files {
+			if n, _ := f.ReadAt(buf[:], 0); n == 8 {
+				total += binary.LittleEndian.Uint64(buf[:])
+			}
+		}
+		return total
+	}
+	allWritersDone := func() bool {
+		for i := 0; i < writers; i++ {
+			if _, err := os.Stat(fmt.Sprintf("%s.done.%d", target, i)); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+
 	var watchers, wg, procs sync.WaitGroup
 	var startedCmds []*exec.Cmd
 	// Unified cleanup for every early-return path (t.Fatalf included),
@@ -989,7 +1046,8 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 	//     dir t.TempDir removes;
 	//  3. reap children: kill any still-running writer (idempotent once it
 	//     exited — the per-writer reaper already called Wait, so we must
-	//     never Wait here ourselves), then bound-join the reapers.
+	//     never Wait here ourselves), then bound-join the reapers;
+	//  4. close the counter file descriptors before t.TempDir cleans up.
 	defer func() {
 		closeProcsDone()
 		watchers.Wait()
@@ -1000,6 +1058,16 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 		// The reapers are internally bounded (90s + kill), so procs.Wait
 		// terminates; child Wait has already been issued by each reaper.
 		procs.Wait()
+		for _, f := range wbFiles {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
+		for _, f := range weFiles {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
 	}()
 
 	watchers.Add(1)
@@ -1052,10 +1120,10 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 				// OVERLAP_READS counts (phase-level liveness: a write began in the
 				// bracket while write activity was live; not per-call proof that
 				// this os.ReadFile raced one writeFileAtomic).
-				wbBefore, _ := filepath.Glob(target + ".wb.*")
+				wbBefore := sumCounterFiles(wbFiles)
 				data, err := os.ReadFile(target)
-				wbAfter, _ := filepath.Glob(target + ".wb.*")
-				weNow, _ := filepath.Glob(target + ".we.*")
+				wbAfter := sumCounterFiles(wbFiles)
+				weNow := sumCounterFiles(weFiles)
 				// Classify THIS read before checking the done markers: a read that
 				// completed while the last writers finished must still land in its
 				// bucket (error / overlap+content check / uncounted) instead of
@@ -1067,7 +1135,7 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 					// whole. Errors are not overlap evidence; they classify as
 					// READ_ERRORS regardless of the wb/we diff.
 					readErrors.Add(1)
-				} else if len(wbAfter) <= len(wbBefore) || len(weNow) == 0 {
+				} else if wbAfter <= wbBefore || weNow == 0 {
 					// No write began inside this read's bracket — or none had
 					// completed by its end — so it is a static read of a stable
 					// file, not overlap.
@@ -1088,8 +1156,7 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 				// The measured phase ends when every writer has dropped its done
 				// marker; the check runs AFTER this read's classification so the
 				// final in-flight reads are counted, never silently skipped.
-				doneMarkers, _ := filepath.Glob(target + ".done.*")
-				if len(doneMarkers) == writers {
+				if allWritersDone() {
 					return
 				}
 			}
