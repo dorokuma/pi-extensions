@@ -26,61 +26,119 @@ type extensionState struct {
 	pendingFollowUp     string
 	hasPendingFollowUp  bool
 
-	// Post-compaction recall watermark (v0.3.0): armed when a pi-vcc
-	// compaction lands, cleared by the first vcc_recall call.
-	recallPending            bool
-	recallPendingSessionID   string
-	recallReminderInjections int
+	recallByKey map[string]*sessionRecallState
+	softByKey   map[string]*sessionSoftCompactState
 }
 
-// armRecallPending arms the post-compaction recall reminder for a session.
-func (s *extensionState) armRecallPending(sessionID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.recallPending = true
-	s.recallPendingSessionID = sessionID
-	s.recallReminderInjections = 0
+type sessionRecallState struct {
+	injections                int
+	summaryHash, reminderText string
 }
 
-// clearRecallPending disarms the post-compaction recall reminder.
-func (s *extensionState) clearRecallPending() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.recallPending = false
-	s.recallPendingSessionID = ""
-	s.recallReminderInjections = 0
-}
-
-// isRecallPending reports whether a compaction awaits a vcc_recall call.
-func (s *extensionState) isRecallPending() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.recallPending
-}
-
-// consumeRecallReminderSlot takes one reminder injection slot. A session switch
-// (both ids known and different) or reaching the injection cap clears the
-// watermark and returns false.
-func (s *extensionState) consumeRecallReminderSlot(currentSessionID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.recallPending {
-		return false
+func (s *extensionState) armRecallPendingFor(file, id string) error {
+	key, file, err := recallKey(file, id)
+	if err != nil {
+		return err
 	}
-	if s.recallPendingSessionID != "" && currentSessionID != "" && s.recallPendingSessionID != currentSessionID {
-		s.recallPending = false
-		s.recallPendingSessionID = ""
-		s.recallReminderInjections = 0
-		return false
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if file != "" {
+		if err := writeRecallSidecar(file, 0); err != nil {
+			return err
+		}
 	}
-	if s.recallReminderInjections >= MaxPostCompactReminderInjections {
-		s.recallPending = false
-		s.recallPendingSessionID = ""
-		s.recallReminderInjections = 0
-		return false
+	if s.recallByKey == nil {
+		s.recallByKey = map[string]*sessionRecallState{}
 	}
-	s.recallReminderInjections++
-	return true
+	s.recallByKey[key] = &sessionRecallState{}
+	return nil
+}
+
+func (s *extensionState) clearRecallPendingFor(file, id string) error {
+	key, file, err := recallKey(file, id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if file != "" {
+		if err := removeRecallSidecar(file); err != nil {
+			return err
+		}
+	}
+	delete(s.recallByKey, key)
+	return nil
+}
+
+// Called only with mu held. A miss for B never touches A.
+func (s *extensionState) recallFor(key, file string) (*sessionRecallState, error) {
+	if r := s.recallByKey[key]; r != nil {
+		return r, nil
+	}
+	if file == "" {
+		return nil, nil
+	}
+	r, err := readRecallSidecar(file)
+	if err != nil || r == nil {
+		return r, err
+	}
+	if s.recallByKey == nil {
+		s.recallByKey = map[string]*sessionRecallState{}
+	}
+	s.recallByKey[key] = r
+	return r, nil
+}
+
+func (s *extensionState) isRecallPendingFor(file, id string) (bool, error) {
+	key, file, err := recallKey(file, id)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.recallFor(key, file)
+	return r != nil, err
+}
+
+func (s *extensionState) consumeRecallReminderSlotFor(file, id string) (bool, error) {
+	key, file, err := recallKey(file, id)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.recallFor(key, file)
+	if err != nil || r == nil {
+		return false, err
+	}
+	if r.injections >= MaxPostCompactReminderInjections {
+		if file != "" {
+			if err := removeRecallSidecar(file); err != nil {
+				return false, err
+			}
+		}
+		delete(s.recallByKey, key)
+		return false, nil
+	}
+	if file != "" {
+		if err := writeRecallSidecar(file, r.injections+1); err != nil {
+			return false, err
+		}
+	}
+	r.injections++
+	return true, nil
+}
+
+// Access requires mu. Soft-compaction guards are isolated by the same key as
+// recall, but remain memory-only and never enter the sidecar.
+func (s *extensionState) softFor(key string) *sessionSoftCompactState {
+	if s.softByKey == nil {
+		s.softByKey = map[string]*sessionSoftCompactState{}
+	}
+	if s.softByKey[key] == nil {
+		s.softByKey[key] = &sessionSoftCompactState{}
+	}
+	return s.softByKey[key]
 }
 
 var (

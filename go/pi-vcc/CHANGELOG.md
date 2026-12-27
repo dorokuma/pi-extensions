@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [0.4.0]
+
+### Added
+
+- 比例/绝对软顶（默认 70%、300000 tokens），仅在 `turn_end` 观测锁存、`agent_settled` 空闲且无排队消息时走宿主标准压缩管线；保留硬兜底、结构下界、压缩后实测动态水位、同 leaf 幂等与失败增长退避。
+- 按绝对会话文件路径 SHA-256 分键的 `recall-pending` 私有原子 sidecar，跨会话切换及重启恢复，不写会话正文、凭据或 `session.jsonl`；无文件会话仅内存保存。
+- 从内存最后一条压缩摘要提取最多 6 个、160 UTF-8 字节稀有词线索，同压缩代最多三次提醒逐字节恒定；整词元密钥/赋值/URL/高熵脱敏，只浅拷贝消息尾部。
+
+### Fixed
+
+- 切换会话 B 不再清除会话 A 的未召回水位；召回命令与工具只清当前会话 sidecar。
+
 ## [0.3.3] - 2026-12-26
 
 ### Fixed
@@ -97,7 +109,8 @@
 - 上游尚未合并的 PR（`#41`、`#61`、`#62`、`#65`、`#66`）未包含在本版本中。
 - 中文/CJK 短句词数统计采用近似算法，极少数两字短句与 `Intl.Segmenter` 存在分歧；工具参数名按字典序输出。
 
-[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.3...HEAD
+[Unreleased]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.4.0...HEAD
+[0.4.0]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.3...go/pi-vcc/v0.4.0
 [0.3.3]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.2...go/pi-vcc/v0.3.3
 [0.3.2]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.1...go/pi-vcc/v0.3.2
 [0.3.1]: https://github.com/dorokuma/pi-extensions/compare/go/pi-vcc/v0.3.0...go/pi-vcc/v0.3.1

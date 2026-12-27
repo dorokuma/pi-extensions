@@ -29,6 +29,9 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
+	if err := os.Setenv("PI_CODING_AGENT_DIR", dir); err != nil {
+		panic(err)
+	}
 	if err := os.Setenv("PI_VCC_CONFIG_PATH", filepath.Join(dir, "pi-vcc-config.json")); err != nil {
 		panic(err)
 	}
@@ -66,6 +69,11 @@ type pivccHost struct {
 	// compactError, when set, fails the `compact` call instead.
 	compactError string
 
+	// Soft-compaction host facts are configurable by the event probes.
+	contextUsage          *sdk.ContextUsage
+	idle, pendingMessages bool
+	systemPrompt, leafID  string
+
 	done       chan error
 	readerDone chan struct{}
 
@@ -79,7 +87,7 @@ type hostCall struct {
 }
 
 // newHost builds the extension over a net.Pipe and drives it as a fake host.
-func newHost(t *testing.T) *pivccHost {
+func newHost(t *testing.T, configure ...func(*sdk.Extension)) *pivccHost {
 	t.Helper()
 	hostEnd, extEnd := net.Pipe()
 	h := &pivccHost{
@@ -93,6 +101,9 @@ func newHost(t *testing.T) *pivccHost {
 		readerDone: make(chan struct{}),
 	}
 	ext := Extension()
+	for _, setup := range configure {
+		setup(ext)
+	}
 	h.ext = ext
 	go func() { h.done <- ext.RunWithConn(extEnd) }()
 
@@ -128,6 +139,9 @@ func newHost(t *testing.T) *pivccHost {
 		}
 		_ = h.conn.Close()
 		<-h.readerDone
+		extensionStatesMu.Lock()
+		delete(extensionStates, h.ext)
+		extensionStatesMu.Unlock()
 	})
 	return h
 }
@@ -162,6 +176,8 @@ func (h *pivccHost) answerCall(msg map[string]any) {
 	h.calls = append(h.calls, hostCall{Method: method, Args: args})
 	sessionFile, entries := h.sessionFile, h.sessionEntries
 	compactResult, compactError := h.compactResult, h.compactError
+	usage, idle, pending := h.contextUsage, h.idle, h.pendingMessages
+	prompt, leaf := h.systemPrompt, h.leafID
 	h.mu.Unlock()
 
 	if method == "ui.notify" {
@@ -172,6 +188,20 @@ func (h *pivccHost) answerCall(msg map[string]any) {
 
 	var result any
 	switch method {
+	case "getContextUsage":
+		result = usage
+	case "isIdle":
+		result = map[string]any{"idle": idle}
+	case "hasPendingMessages":
+		result = map[string]any{"pending": pending}
+	case "getSystemPrompt":
+		result = map[string]any{"prompt": prompt}
+	case "getSessionID":
+		result = map[string]any{"sessionId": "test-session"}
+	case "getLeafID":
+		if leaf != "" {
+			result = map[string]any{"leafId": leaf}
+		}
 	case "getSessionFile":
 		if sessionFile != "" {
 			result = map[string]any{"sessionFile": sessionFile}
@@ -473,17 +503,201 @@ func TestExtension_RegistersCommandsToolAndEvents(t *testing.T) {
 		t.Fatalf("schema type = %v", params["type"])
 	}
 
-	// before-compact.ts registers three handlers (context, session_before_compact, session_compact)
-	// and before-tree.ts registers one (session_before_tree) (#36, #76).
+	// Context, compaction lifecycle, idle soft trigger, and tree summary.
 	for _, name := range []string{
 		sdk.EventContext, sdk.EventSessionBeforeCompact, sdk.EventSessionCompact, sdk.EventSessionBeforeTree,
+		sdk.EventTurnEnd, sdk.EventAgentSettled, sdk.EventSessionCompactFailed,
 	} {
 		if h.handlers[name] == 0 {
 			t.Fatalf("no handler for %q (handlers: %v)", name, h.handlers)
 		}
 	}
-	if len(h.handlers) != 4 {
-		t.Fatalf("handlers = %v, want exactly the four lifecycle handlers", h.handlers)
+	if len(h.handlers) != 7 {
+		t.Fatalf("handlers = %v, want exactly the seven lifecycle handlers", h.handlers)
+	}
+}
+
+func TestRecallPendingSidecar_ContextDegradesOnTampering(t *testing.T) {
+	for _, kind := range []string{"invalid-json", "invalid-watermark", "symlink", "cached-slot-symlink", "cached-clear-symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+			file := filepath.Join(t.TempDir(), "session.jsonl")
+			h := newHost(t)
+			h.setSession(file, nil)
+			pushHostState(h, "A", "", 0, file)
+			if err := writeRecallSidecar(file, 0); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "cached-slot-symlink" || kind == "cached-clear-symlink" {
+				if pending, err := extStateOf(h.ext).isRecallPendingFor(file, "A"); err != nil || !pending {
+					t.Fatalf("warm pending: %v %v", pending, err)
+				}
+			}
+			path := recallSidecarPath(file)
+			switch kind {
+			case "invalid-json":
+				if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid-watermark":
+				if err := os.WriteFile(path, []byte(`{"version":2,"pending":true}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(t.TempDir(), "untouched"), path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := readRecallSidecar(file); err == nil {
+				t.Fatal("strict sidecar reader accepted tampering")
+			}
+			payload := postCompactPayload()
+			if kind == "cached-clear-symlink" {
+				payload = []any{map[string]any{"role": "user", "content": "continue"}}
+				if err := removeRecallSidecar(file); err == nil {
+					t.Fatal("strict sidecar remover accepted tampering")
+				}
+			}
+			payload = append(payload, map[string]any{"role": "custom", "customType": AutoContinueCustomType, "content": "hidden"})
+			for round := 0; round < 2; round++ {
+				r := h.event(sdk.EventContext, map[string]any{"messages": payload})
+				if r["error"] != nil {
+					t.Fatalf("context propagated sidecar error: %v", r["error"])
+				}
+				count, messages := contextReminderCount(r)
+				if count != 0 || len(messages) != len(payload)-1 {
+					t.Fatalf("degradation injected reminder or lost marker filtering: %v", r)
+				}
+			}
+		})
+	}
+}
+
+func TestRecallPendingSidecar_RestartAndStableReminder(t *testing.T) {
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	sourceFile, entries := recallSession(t)
+	before, err := os.ReadFile(sourceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "a.jsonl")
+	if err := os.WriteFile(file, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bFile := filepath.Join(t.TempDir(), "b.jsonl")
+	h := newHost(t)
+	h.setSession(file, entries)
+	pushHostState(h, "A", "", 0, file)
+	compact := map[string]any{"fromExtension": true, "compactionEntry": map[string]any{"details": map[string]any{"compactor": CompactionDetailsCompactor}}}
+	if r := h.event(sdk.EventSessionCompact, compact); r["error"] != nil {
+		t.Fatalf("compact: %v", r["error"])
+	}
+	_, clean, err := recallKey(file, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := recallSidecarPath(clean)
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("sidecar permissions: %v %v", info, err)
+	}
+	for dir := filepath.Dir(path); dir != AgentDir(); dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("private dir: %v %v", info, err)
+		}
+	}
+	doc, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(doc), file) || strings.Contains(string(doc), "beforecompact.go") {
+		t.Fatal("sidecar contains session data")
+	}
+	payload := []any{map[string]any{"role": "system", "content": "SYSTEM_SENTINEL"}, map[string]any{"role": "compactionSummary", "summary": "beforecompact.go dynamicFloorTokens --no-cache " + "sk-" + "SyntheticSecret.go"}, map[string]any{"role": "user", "content": "continue"}}
+	rawBefore, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runContext := func(host *pivccHost) (int, string) {
+		t.Helper()
+		r := host.event(sdk.EventContext, map[string]any{"messages": payload, "system": "SYSTEM_SENTINEL", "tools": []any{"TOOL_SENTINEL"}})
+		if r["error"] != nil {
+			t.Fatalf("context: %v", r["error"])
+		}
+		count, messages := contextReminderCount(r)
+		text := ""
+		if count > 0 {
+			if len(messages) != len(payload) || messages[0].(map[string]any)["content"] != "SYSTEM_SENTINEL" {
+				t.Fatal("changed prefix or message count")
+			}
+			text = messages[len(messages)-1].(map[string]any)["content"].(string)
+		}
+		return count, text
+	}
+	h.setSession(bFile, nil)
+	pushHostState(h, "B", "", 0, bFile)
+	if count, _ := runContext(h); count != 0 {
+		t.Fatal("B consumed A")
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("B removed A sidecar: %v", err)
+	}
+	if r := h.event(sdk.EventSessionCompact, compact); r["error"] != nil {
+		t.Fatal(r["error"])
+	}
+	bPath := recallSidecarPath(bFile)
+	h.setSession(file, entries)
+	pushHostState(h, "A", "", 0, file)
+	count, first := runContext(h)
+	if count != 1 || !strings.Contains(first, "beforecompact.go, --no-cache, dynamicFloorTokens") || strings.Contains(first, "SyntheticSecret") {
+		t.Fatalf("A restore/cues: %d %q", count, first)
+	}
+	// An independent Extension has no old in-memory state, so it must load A.
+	restarted := newHost(t)
+	restarted.setSession(file, entries)
+	pushHostState(restarted, "A", "", 0, file)
+	for i := 0; i < 2; i++ {
+		count, text := runContext(restarted)
+		if count != 1 || text != first {
+			t.Fatalf("restart reminder %d not byte-stable: %d %q", i, count, text)
+		}
+	}
+	if r := restarted.toolCall(RecallToolName, map[string]any{"query": "token refresh"}); r["error"] != nil {
+		t.Fatalf("recall: %v", r["error"])
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("A sidecar survived recall: %v", err)
+	}
+	if _, err := os.Lstat(bPath); err != nil {
+		t.Fatalf("A recall cleared B: %v", err)
+	}
+	if count, _ := runContext(restarted); count != 0 {
+		t.Fatal("recall did not clear reminder")
+	}
+	// The command takes the same per-file clearing path.
+	if r := restarted.event(sdk.EventSessionCompact, compact); r["error"] != nil {
+		t.Fatal(r["error"])
+	}
+	if r := restarted.command("pi-vcc-recall", "token refresh"); r["error"] != nil {
+		t.Fatal(r["error"])
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("A command did not clear sidecar: %v", err)
+	}
+	if _, err := os.Lstat(bPath); err != nil {
+		t.Fatalf("A command cleared B: %v", err)
+	}
+	rawAfter, _ := json.Marshal(payload)
+	after, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawAfter) != string(rawBefore) || string(after) != string(before) {
+		t.Fatal("mutated payload or session.jsonl")
 	}
 }
 

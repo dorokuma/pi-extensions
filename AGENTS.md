@@ -7,6 +7,11 @@
 - 发版红线：遵循 SemVer 发版；已发布 Tag 不可复用、移动或删除，禁止 force push。
 - 禁在 `go.mod`/`go.work` replace PiG SDK（仅 `go.work` 的 `use ./pigsdk` 与 `jev-mcp` 的 `../../../pigsdk` 例外），防止劫持 staged SDK 注入通道。
 
+## 前缀隔离与大窗压缩红线
+
+- `go/tool-guard` 的 `CleanPromptOptions`（剥离父级 `appendSystemPrompt`/`addendum`）与 `EnforceToolExclusions`（工具集裁剪）、`go/pi-emphasis` 的前缀隔离行为冻结，严禁改为段尾 `<system-reminder>`。会话动态提醒只准在 `EventContext` 对消息尾部浅拷贝追加，严禁每轮变动 `system`/`developer`/`instructions`/`tools`。
+- `go/pi-vcc/beforecompact.go` 对 `>160k` 窗口保持 `MaxSmartTailTokens=25000`、`OversizedTailFactor=2.5`（保留尾 `>62500` tokens 才裁回约 `25000`）。扩展软顶有效阈值与宿主 `compaction.modelOverrides` 必须严格高于「不可压缩系统+工具前缀 + 保留尾 + 摘要余量（12000）」；严禁在 `~/.pig/agent/settings.json` 设置面向大窗的单一全局大 `compaction.reserveTokens`。
+
 ## 历史退役留痕
 
 - `auto-continue`（TS 与 Go 版：`extensions/auto-continue`、`go/auto-continue`）已于 2026-12-27 归档停用，从现行源码、注册表与 Go 工作区剔除；无已发布 Git Tag。

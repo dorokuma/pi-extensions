@@ -1,9 +1,73 @@
 package pivcc
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestRecallPendingSidecar_SessionSwitchRegression(t *testing.T) {
+	state := &extensionState{}
+	if err := state.armRecallPendingFor("", "A"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := state.consumeRecallReminderSlotFor("", "B"); err != nil || ok {
+		t.Fatalf("B consumed A's reminder: ok=%v err=%v", ok, err)
+	}
+	if ok, err := state.consumeRecallReminderSlotFor("", "A"); err != nil || !ok {
+		t.Fatalf("A lost its reminder after A -> B -> A: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestRecallPendingSidecar_RejectsSymlinks(t *testing.T) {
+	for _, kind := range []string{"directory", "file"} {
+		t.Run(kind, func(t *testing.T) {
+			agent := t.TempDir()
+			t.Setenv("PI_CODING_AGENT_DIR", agent)
+			file := filepath.Join(t.TempDir(), "a.jsonl")
+			target := t.TempDir()
+			path := recallSidecarPath(file)
+			if kind == "directory" {
+				if err := os.Symlink(target, filepath.Join(agent, "state")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				target = filepath.Join(target, "untouched")
+				if err := os.WriteFile(target, []byte("SENTINEL"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := &extensionState{}
+			if err := state.armRecallPendingFor(file, "A"); err == nil {
+				t.Fatal("write accepted symlink")
+			}
+			if _, err := state.isRecallPendingFor(file, "A"); err == nil {
+				t.Fatal("read accepted symlink")
+			}
+			if err := state.clearRecallPendingFor(file, "A"); err == nil {
+				t.Fatal("remove accepted symlink")
+			}
+			if kind == "file" {
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "SENTINEL" {
+					t.Fatalf("target mutated: %q %v", data, err)
+				}
+			} else {
+				entries, err := os.ReadDir(target)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("wrote outside private directory: %v %v", entries, err)
+				}
+			}
+		})
+	}
+}
 
 func TestExtState_IsKeyedPerExtension(t *testing.T) {
 	first, second := Extension(), Extension()

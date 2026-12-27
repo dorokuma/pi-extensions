@@ -38,7 +38,10 @@ type PiVccSettings struct {
 	// RecallOutputBytes caps one recall result in UTF-8 bytes (default 16 KB).
 	RecallOutputBytes int
 	// PairedResultChars clips the tool result shown beside an expanded call.
-	PairedResultChars int
+	PairedResultChars    int
+	SoftCompactEnabled   bool
+	SoftCompactRatio     float64
+	SoftCompactMaxTokens int
 }
 
 // DefaultSettings is settings.ts DEFAULT_SETTINGS. Key order matches the TS
@@ -56,6 +59,9 @@ func DefaultSettings() PiVccSettings {
 		OversizedTailFactor:       0,
 		RecallOutputBytes:         RecallOutputBytes,
 		PairedResultChars:         PairedResultChars,
+		SoftCompactEnabled:        true,
+		SoftCompactRatio:          DefaultSoftCompactRatio,
+		SoftCompactMaxTokens:      DefaultSoftCompactMaxTokens,
 	}
 }
 
@@ -184,6 +190,15 @@ func mergeSettings(base PiVccSettings, parsed map[string]any) PiVccSettings {
 	}
 	if value, present := parsed["debug"]; present {
 		base.Debug = jsonTruthy(value)
+	}
+	if value, present := parsed["softCompactEnabled"]; present {
+		base.SoftCompactEnabled = jsonTruthy(value)
+	}
+	if number, ok := finitePositiveNumber(parsed, "softCompactRatio"); ok {
+		base.SoftCompactRatio = clampFloat(number, 0.25, 0.95)
+	}
+	if number, ok := finitePositiveNumber(parsed, "softCompactMaxTokens"); ok {
+		base.SoftCompactMaxTokens = int(clampFloat(number, 32000, 2000000))
 	}
 	if number, ok := finitePositiveNumber(parsed, "maxSmartTailTokens"); ok {
 		base.MaxSmartTailTokens = clampInt(int(number), 1000, 200000)
