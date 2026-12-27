@@ -42,6 +42,7 @@ const PostCompactRecallReminder = "<system-reminder>Context was just compacted a
 // throwing session_before_compact into a failed compaction.
 func RegisterBeforeCompactHook(ext *sdk.Extension) {
 	state := stateFor(ext)
+	registerSoftCompactHooks(ext, state)
 
 	// Filter the invisible-continue marker out of the LLM context payload so the
 	// model just continues from the compaction summary (matched by customType
@@ -69,13 +70,32 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 			}
 			messages = append(messages, raw)
 		}
-		if state.isRecallPending() {
+		file, id, err := recallIdentityOf(ctx)
+		if err != nil {
+			return nil, err
+		}
+		pending, err := state.isRecallPendingFor(file, id)
+		if err != nil {
+			// A corrupt or replaced sidecar is an unset watermark on this hot
+			// path. The strict reader still rejects it for explicit callers.
+			pending = false
+		}
+		if pending {
 			if !contextNeedsRecallReminder(rawMessages) {
-				state.clearRecallPending()
-			} else if state.consumeRecallReminderSlot(sessionIDOf(ctx)) {
-				if injected := appendPostCompactReminder(messages); injected != nil {
-					messages = injected
-					changed = true
+				_ = state.clearRecallPendingFor(file, id) // Sidecar failure must not fail this context request.
+			} else {
+				allowed, err := state.consumeRecallReminderSlotFor(file, id)
+				if err != nil {
+					allowed = false
+				}
+				if allowed {
+					reminder, err := state.recallReminderFor(file, id, rawMessages)
+					if err == nil {
+						if injected := appendPostCompactReminder(messages, reminder); injected != nil {
+							messages = injected
+							changed = true
+						}
+					}
 				}
 			}
 		}
@@ -92,6 +112,27 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 	// Fire the success toast for the /compact path only (delayed to let the UI
 	// settle). /pi-vcc handles its own toast through onComplete.
 	ext.OnEvent(sdk.EventSessionCompact, func(ctx sdk.Context, data map[string]any) (any, error) {
+		file, id, err := recallIdentityOf(ctx)
+		if err != nil {
+			return nil, err
+		}
+		key, _, err := recallKey(file, id)
+		if err != nil {
+			return nil, err
+		}
+		leaf, err := ctx.GetLeafID()
+		if err != nil {
+			return nil, err
+		}
+		state.mu.Lock()
+		soft := state.softFor(key)
+		soft.inFlight, soft.pending, soft.awaitingPostUsage = false, false, true
+		soft.lastCancelledTokens, soft.dynamicFloorTokens = 0, 0
+		soft.lastCancelledLeafID = ""
+		if leaf != nil {
+			soft.lastCompactedLeafID = *leaf
+		}
+		state.mu.Unlock()
 		_, willRetry := ReadCompactionEventContext(data)
 		fromExtension, _ := data["fromExtension"].(bool)
 		if !fromExtension {
@@ -105,7 +146,9 @@ func RegisterBeforeCompactHook(ext *sdk.Extension) {
 		}
 		// Arm the post-compaction recall reminder for every pi-vcc compaction
 		// path (manual /compact, /pi-vcc, threshold and overflow retry).
-		state.armRecallPending(sessionIDOf(ctx))
+		if err := state.armRecallPendingFor(file, id); err != nil {
+			return nil, err
+		}
 		followUp, hasFollowUp := state.takePendingFollowUp()
 		if state.getLastCompactWasPiVcc() {
 			return nil, nil // /pi-vcc handles its own toast via onComplete
@@ -465,7 +508,11 @@ func contextNeedsRecallReminder(messages []any) bool {
 // appendPostCompactReminder appends the reminder to the last message of the
 // payload without mutating it. The returned slice is nil when the payload is
 // empty (nothing to attach to).
-func appendPostCompactReminder(messages []any) []any {
+func appendPostCompactReminder(messages []any, reminders ...string) []any {
+	reminder := PostCompactRecallReminder
+	if len(reminders) > 0 {
+		reminder = reminders[0]
+	}
 	if len(messages) == 0 {
 		return nil
 	}
@@ -474,26 +521,27 @@ func appendPostCompactReminder(messages []any) []any {
 	if !ok {
 		return nil
 	}
+	switch messageRole(last) {
+	case "system", "developer", "instructions", "tools":
+		return nil
+	}
 	out := make([]any, 0, len(messages)+1)
 	out = append(out, messages[:len(messages)-1]...)
 	switch messageRole(last) {
 	case "toolResult", "user", "custom":
 		copied := shallowCopyMap(last)
-		copied["content"] = appendReminderToContent(last["content"])
+		copied["content"] = appendReminderToContent(last["content"], reminder)
 		out = append(out, copied)
 	case "compactionSummary", "branchSummary":
 		copied := shallowCopyMap(last)
 		summary, _ := last["summary"].(string)
-		copied["summary"] = summary + "\n\n" + PostCompactRecallReminder
+		copied["summary"] = summary + "\n\n" + reminder
 		out = append(out, copied)
 	default:
-		out = append(out, lastRaw)
-		out = append(out, map[string]any{
-			"role":       "custom",
-			"customType": PostCompactReminderCustomType,
-			"content":    PostCompactRecallReminder,
-			"display":    false,
-		})
+		// Shallow-copy only the tail; never append a new role or alter prefixes.
+		copied := shallowCopyMap(last)
+		copied["content"] = appendReminderToContent(last["content"], reminder)
+		out = append(out, copied)
 	}
 	return out
 }
@@ -506,17 +554,21 @@ func shallowCopyMap(source map[string]any) map[string]any {
 	return out
 }
 
-func appendReminderToContent(content any) any {
+func appendReminderToContent(content any, reminders ...string) any {
+	reminder := PostCompactRecallReminder
+	if len(reminders) > 0 {
+		reminder = reminders[0]
+	}
 	switch typed := content.(type) {
 	case string:
-		return typed + "\n\n" + PostCompactRecallReminder
+		return typed + "\n\n" + reminder
 	case []any:
 		copied := make([]any, len(typed), len(typed)+1)
 		copy(copied, typed)
-		copied = append(copied, map[string]any{"type": "text", "text": "\n\n" + PostCompactRecallReminder})
+		copied = append(copied, map[string]any{"type": "text", "text": "\n\n" + reminder})
 		return copied
 	default:
-		return "\n\n" + PostCompactRecallReminder
+		return "\n\n" + reminder
 	}
 }
 

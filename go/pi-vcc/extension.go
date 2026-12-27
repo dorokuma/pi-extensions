@@ -328,9 +328,18 @@ var toolPagingHints = RecallPagingHints{
 // RegisterVccRecallCommand is commands/vcc-recall.ts registerVccRecallCommand().
 func RegisterVccRecallCommand(ext *sdk.Extension) {
 	ext.Command("pi-vcc-recall", VccRecallCommandDescription, func(ctx sdk.Context, args string) error {
-		extStateOf(ext).clearRecallPending()
 		sessionFile, err := ctx.GetSessionFile()
-		if err != nil || sessionFile == nil || *sessionFile == "" {
+		if err != nil {
+			return err
+		}
+		file := ""
+		if sessionFile != nil {
+			file = *sessionFile
+		}
+		if err := extStateOf(ext).clearRecallPendingFor(file, sessionIDOf(ctx)); err != nil {
+			return err
+		}
+		if sessionFile == nil || *sessionFile == "" {
 			ctx.Notify("No session file available.", "error")
 			return nil
 		}
@@ -362,9 +371,18 @@ func RegisterRecallTool(ext *sdk.Extension) {
 			return NormalizeToolParams(params), nil
 		},
 		Execute: func(ctx sdk.Context, params map[string]any) (any, error) {
-			extStateOf(ext).clearRecallPending()
 			sessionFile, err := ctx.GetSessionFile()
-			if err != nil || sessionFile == nil || *sessionFile == "" {
+			if err != nil {
+				return nil, err
+			}
+			file := ""
+			if sessionFile != nil {
+				file = *sessionFile
+			}
+			if err := extStateOf(ext).clearRecallPendingFor(file, sessionIDOf(ctx)); err != nil {
+				return nil, err
+			}
+			if sessionFile == nil || *sessionFile == "" {
 				return sdk.ToolResult{Content: "No session file available."}, nil
 			}
 			request := ParseToolRequest(NormalizeToolParams(params))

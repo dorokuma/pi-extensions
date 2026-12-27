@@ -618,7 +618,19 @@ func TestPostCompactReminder_InjectsOnceInEventContextAndClearsOnRecall(t *testi
 		},
 	})
 	state := extStateOf(h.ext)
-	if !state.isRecallPending() {
+	isPending := func() bool {
+		pending, err := state.isRecallPendingFor(sessionFile, "session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	arm := func() {
+		if err := state.armRecallPendingFor(sessionFile, "session-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !isPending() {
 		t.Fatal("a pi-vcc compaction did not arm the recall reminder")
 	}
 	before, err := os.ReadFile(sessionFile)
@@ -662,7 +674,7 @@ func TestPostCompactReminder_InjectsOnceInEventContextAndClearsOnRecall(t *testi
 	if result := h.toolCall(RecallToolName, map[string]any{"query": "token refresh"}); result["error"] != nil {
 		t.Fatalf("vcc_recall failed: %#v", result["error"])
 	}
-	if state.isRecallPending() {
+	if isPending() {
 		t.Fatal("vcc_recall did not clear the recall watermark")
 	}
 	response = h.event(sdk.EventContext, map[string]any{"messages": payload})
@@ -671,16 +683,16 @@ func TestPostCompactReminder_InjectsOnceInEventContextAndClearsOnRecall(t *testi
 	}
 
 	// Self-check: no compactionSummary in the context clears the watermark.
-	state.armRecallPending("session-1")
+	arm()
 	h.event(sdk.EventContext, map[string]any{"messages": []any{
 		map[string]any{"role": "user", "content": "fresh session"},
 	}})
-	if state.isRecallPending() {
+	if isPending() {
 		t.Fatal("a context without compactionSummary did not clear the watermark")
 	}
 
 	// Fuse: at most three injections before the watermark clears itself.
-	state.armRecallPending("session-1")
+	arm()
 	for i := 1; i <= MaxPostCompactReminderInjections; i++ {
 		response = h.event(sdk.EventContext, map[string]any{"messages": postCompactPayload()})
 		if count, _ := contextReminderCount(response); count != 1 {
@@ -691,19 +703,19 @@ func TestPostCompactReminder_InjectsOnceInEventContextAndClearsOnRecall(t *testi
 	if count, _ := contextReminderCount(response); count != 0 {
 		t.Fatalf("the reminder was injected past the cap (%d copies)", count)
 	}
-	if state.isRecallPending() {
+	if isPending() {
 		t.Fatal("the watermark did not clear itself at the injection cap")
 	}
 
-	// Session switch: a different session id disarms the stale reminder.
-	state.armRecallPending("session-1")
-	pushHostState(h, "session-2", "", 0, sessionFile)
+	// Session switch: B never consumes or clears A's watermark.
+	arm()
+	pushHostState(h, "session-2", "", 0, filepath.Join(t.TempDir(), "b.jsonl"))
 	response = h.event(sdk.EventContext, map[string]any{"messages": postCompactPayload()})
 	if count, _ := contextReminderCount(response); count != 0 {
 		t.Fatalf("a switched session still got the reminder (%d copies)", count)
 	}
-	if state.isRecallPending() {
-		t.Fatal("a session switch did not clear the watermark")
+	if !isPending() {
+		t.Fatal("a session switch cleared A's watermark")
 	}
 }
 
