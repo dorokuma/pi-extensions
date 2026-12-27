@@ -6,3 +6,9 @@
 - 禁止在本仓改 `federated` 宿主仓扩展与已退役组件（见 `go/Makefile`）。
 - 发版红线：遵循 SemVer 发版；已发布 Tag 不可复用、移动或删除，禁止 force push。
 - 禁在 `go.mod`/`go.work` replace PiG SDK（仅 `go.work` 的 `use ./pigsdk` 与 `jev-mcp` 的 `../../../pigsdk` 例外），防止劫持 staged SDK 注入通道。
+
+## 历史退役留痕
+
+- `auto-continue`（TS 与 Go 版：`extensions/auto-continue`、`go/auto-continue`）已于 2026-12-27 归档停用，从现行源码、注册表与 Go 工作区剔除；无已发布 Git Tag。
+- 归档：`/root/backups/auto-continue-archived-20261227.tar.zst`；压缩包 SHA-256：`7d1db68425559565354d26de12a8634bcc11712773ace4dcb051d058b8e44771`；活体逐文件对照：`/root/backups/auto-continue-archived-20261227.sha256`。
+- 归档覆盖 17 份源码/测试文件、2 份 ignored 专有笔记、2 份 live 文件及原注册表两条目（基线 `cee0f8ed72c1a27572bae94637a930a8cc13f117`）；已独立解包逐文件核对活体 SHA-256。本阶段保留宿主机 live 文件、jiti 缓存、ignored 笔记原件与已加载进程，待 verifier 独立复核通过 C 档删除门禁后再由收口阶段清理。

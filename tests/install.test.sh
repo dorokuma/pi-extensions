@@ -84,17 +84,17 @@ magpie_src="$(jq -r --arg n "$magpie_name" '.extensions[] | select(.name==$n) | 
 # ========== 1) hosted 命中原生 Go 扩展（软链目录）+ 残留 .ts 自愈 ==========
 echo "== hosted: native Go dir (symlink) + stale .ts"
 T1="$TMP_ROOT/t1"
-mkdir -p "$T1/go-auto-continue"
-touch "$T1/go-auto-continue/go.mod"
-ln -s "$T1/go-auto-continue" "$T1/auto-continue"   # 软链指向含 go.mod 的目录
-echo "stale" > "$T1/auto-continue.ts"
+mkdir -p "$T1/go-no-tables"
+touch "$T1/go-no-tables/go.mod"
+ln -s "$T1/go-no-tables" "$T1/no-tables"   # 软链指向含 go.mod 的目录
+echo "stale" > "$T1/no-tables.ts"
 ln -s "$T1/nonexistent" "$T1/stale-link.ts"          # 悬空软链
 
 out="$(bash "$INSTALL" --dest-dir "$T1" "$hosted_name" 2>&1)"
-assert_contains "$out" "skipped — native Go extension active at $T1/auto-continue" "hosted skip message"
-assert_contains "$out" "removed stale $T1/auto-continue.ts" "hosted stale .ts removed"
-assert_file_not_exists "$T1/auto-continue.ts" "hosted .ts self-healed"
-assert_file_exists "$T1/auto-continue/go.mod" "hosted go.mod intact"
+assert_contains "$out" "skipped — native Go extension active at $T1/no-tables" "hosted skip message"
+assert_contains "$out" "removed stale $T1/no-tables.ts" "hosted stale .ts removed"
+assert_file_not_exists "$T1/no-tables.ts" "hosted .ts self-healed"
+assert_file_exists "$T1/no-tables/go.mod" "hosted go.mod intact"
 assert_not_contains "$out" "install -m 644" "hosted no install cmd"
 
 # 残留悬空 .ts 软链（指向不存在目标）→ 也应自愈清除
@@ -198,27 +198,27 @@ assert_contains "$t3nline" "MISMATCH — missing (upstream script not found)" "a
 echo "== negative: dangling symlink / no go.mod"
 T4="$TMP_ROOT/t4"
 mkdir -p "$T4"
-ln -s "$T4/nonexistent" "$T4/auto-continue"   # 悬空软链
+ln -s "$T4/nonexistent" "$T4/no-tables"   # 悬空软链
 out="$(bash "$INSTALL" --dest-dir "$T4" "$hosted_name" 2>&1)"
 assert_contains "$out" "changed — installed" "dangling symlink → normal install"
-assert_file_exists "$T4/auto-continue.ts" "dangling symlink → .ts installed"
+assert_file_exists "$T4/no-tables.ts" "dangling symlink → .ts installed"
 
 T5="$TMP_ROOT/t5"
-mkdir -p "$T5/auto-continue"                  # 目录但无 go.mod
+mkdir -p "$T5/no-tables"                  # 目录但无 go.mod
 out="$(bash "$INSTALL" --dest-dir "$T5" "$hosted_name" 2>&1)"
 assert_contains "$out" "changed — installed" "dir without go.mod → normal install"
 
 # ========== 5) dry-run 不删不调 ==========
 echo "== dry-run"
 T6="$TMP_ROOT/t6"
-mkdir -p "$T6/go-auto-continue"
-touch "$T6/go-auto-continue/go.mod"
-ln -s "$T6/go-auto-continue" "$T6/auto-continue"
-echo "stale" > "$T6/auto-continue.ts"
+mkdir -p "$T6/go-no-tables"
+touch "$T6/go-no-tables/go.mod"
+ln -s "$T6/go-no-tables" "$T6/no-tables"
+echo "stale" > "$T6/no-tables.ts"
 out="$(bash "$INSTALL" --dry-run --dest-dir "$T6" "$hosted_name" 2>&1)"
 assert_contains "$out" "[dry-run]" "dry-run hosted message"
 assert_contains "$out" "would remove stale" "dry-run hosted stale msg"
-assert_file_exists "$T6/auto-continue.ts" "dry-run does NOT remove .ts"
+assert_file_exists "$T6/no-tables.ts" "dry-run does NOT remove .ts"
 
 T7="$TMP_ROOT/t7"
 mkdir -p "$T7/go-codegraph-go"
@@ -245,20 +245,20 @@ assert_file_not_exists "$T7/spy_called" "dry-run spy NOT called"
 # ========== 6) --list / --audit NATIVE vs DRIFT ==========
 echo "== list/audit native Go"
 T8="$TMP_ROOT/t8"
-mkdir -p "$T8/go-auto-continue"
-touch "$T8/go-auto-continue/go.mod"
-ln -s "$T8/go-auto-continue" "$T8/auto-continue"
+mkdir -p "$T8/go-no-tables"
+touch "$T8/go-no-tables/go.mod"
+ln -s "$T8/go-no-tables" "$T8/no-tables"
 out="$(bash "$INSTALL" --list --dest-dir "$T8" 2>&1)"
-assert_contains "$out" "native Go active ($T8/auto-continue)" "list native Go active"
+assert_contains "$out" "native Go active ($T8/no-tables)" "list native Go active"
 
 out="$(bash "$INSTALL" --audit --dest-dir "$T8" 2>&1)"
 assert_contains "$out" "NATIVE — native Go active" "audit NATIVE status"
 
 # DRIFT: 残留 .ts 且 md5 与源一致——audit 必须输出 MISMATCH（同 md5 也不得是 MATCH）。
 src="$(jq -r --arg n "$hosted_name" '.extensions[] | select(.name==$n) | .authority.sourcePath' "$REGISTRY")"
-cp "$src" "$T8/auto-continue.ts"
+cp "$src" "$T8/no-tables.ts"
 out="$(bash "$INSTALL" --audit --dest-dir "$T8" 2>&1)"
-drift_line="$(printf '%s\n' "$out" | grep -F 'auto-continue ' || true)"
+drift_line="$(printf '%s\n' "$out" | grep -F 'no-tables ' || true)"
 assert_contains "$drift_line" "MISMATCH — DRIFT (stale .ts alongside native Go ext" "audit MISMATCH — DRIFT even with same md5"
 drift_bad="$(printf '%s\n' "$out" | grep -v 'MISMATCH — DRIFT' | grep 'MATCH — DRIFT' || true)"
 assert_eq "" "$drift_bad" "audit never emits bare MATCH — DRIFT"
@@ -278,7 +278,7 @@ assert_file_exists "$T9/herdr-agent-state.ts" "NEVERWRITE file intact"
 out="$(bash "$INSTALL" --dry-run --all --dest-dir "$T9" 2>&1)"
 assert_not_contains "$out" "herdr-agent-state" "NEVERWRITE --all dry-run no external entry"
 # 同口径补充：native 条目也不进 --all 安装枚举（installable_names 仅取 hosted/federated）。
-assert_not_contains "$out" "auto-continue-go" "--all dry-run no native entry"
+assert_not_contains "$out" "no-tables-go" "--all dry-run no native entry"
 
 # NEVERWRITE 第 2/3 道防线隔离回归：把 herdr-agent-state 的 category 篡改为 hosted
 # 并指向一个假源文件——绕过第 1 道防线（external 类别剔除）后，--all 枚举仍被第 2 道

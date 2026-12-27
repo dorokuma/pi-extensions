@@ -755,7 +755,7 @@ func TestInstallShFreshCloneWithoutPigsdk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fresh-clone bash install.sh --list failed (%v):\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "federated pi-extensions registry:") || !strings.Contains(string(out), "auto-continue") {
+	if !strings.Contains(string(out), "federated pi-extensions registry:") || !strings.Contains(string(out), "no-tables") {
 		t.Fatalf("unexpected install.sh --list output:\n%s", out)
 	}
 }

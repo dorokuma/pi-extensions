@@ -11,8 +11,8 @@
 **Native Go and TypeScript extensions, role safety guards, and installer tooling for PiG and Pi coding agents.**
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
-[![Go Extensions: 13](https://img.shields.io/badge/Go%20Extensions-13-818cf8?style=flat-square&labelColor=18181b)](#extensions)
-[![Registry Entries: 20](https://img.shields.io/badge/Registry%20Entries-20-34d399?style=flat-square&labelColor=18181b)](#quick-start)
+[![Go Extensions: 12](https://img.shields.io/badge/Go%20Extensions-12-818cf8?style=flat-square&labelColor=18181b)](#extensions)
+[![Registry Entries: 18](https://img.shields.io/badge/Registry%20Entries-18-34d399?style=flat-square&labelColor=18181b)](#quick-start)
 [![PiG & Pi](https://img.shields.io/badge/Runtime-PiG%20%2F%20Pi-fbbf24?style=flat-square&labelColor=18181b)](#extensions)
 
 [Quick Start](#quick-start) · [Extensions](#extensions) · [Standalone CLI Tools](#standalone-cli-tools) · [Development](#development)
@@ -21,14 +21,14 @@
 
 </div>
 
-`pi-extensions` houses 13 zero-Node Go extensions ([`go/`](go)) loaded directly by PiG alongside TypeScript extensions ([`extensions/`](extensions)) for Node-enabled Pi setups. All 20 managed, upstream, and external entries are tracked in [`federated/registry.json`](federated/registry.json) and inspected or synced through [`install.sh`](install.sh).
+`pi-extensions` houses 12 zero-Node Go extensions ([`go/`](go)) loaded directly by PiG alongside TypeScript extensions ([`extensions/`](extensions)) for Node-enabled Pi setups. All 18 managed, upstream, and external entries are tracked in [`federated/registry.json`](federated/registry.json) and inspected or synced through [`install.sh`](install.sh).
 
 ## Quick Start
 
 `install.sh` requires **Go 1.26+** locally because it runs the installer from source rather than downloading release binaries. It sets `GOWORK=off` automatically for the pure standard-library installer, so fresh clones work without running `make -C go sdk-link` first. The default target directory is `~/.pig/agent/extensions`, overridable via `--dest-dir <DIR>` or `PI_EXT_DEST_DIR`:
 
 ```bash
-# List all 20 registered extensions and their live status
+# List all 18 registered extensions and their live status
 bash install.sh --list
 
 # Run a read-only audit of checksums, permissions, and unregistered files
@@ -50,8 +50,8 @@ Deploy native Go extensions by symlinking or copying `go/<module>` to `~/.pig/ag
 
 | Category | Count | How `install.sh` Handles It |
 | --- | --- | --- |
-| `native` | 13 | Loaded directly by PiG from `<destDir>/<destName>/go.mod`; checked read-only by `--list` and `--audit` without writing |
-| `hosted` | 4 | Copied from `extensions/<name>/src/<name>.ts`, or skipped automatically when a matching `<destDir>/<destName>/go.mod` exists |
+| `native` | 12 | Loaded directly by PiG from `<destDir>/<destName>/go.mod`; checked read-only by `--list` and `--audit` without writing |
+| `hosted` | 3 | Copied from `extensions/<name>/src/<name>.ts`, or skipped automatically when a matching `<destDir>/<destName>/go.mod` exists |
 | `federated` | 1 | Delegates to the upstream repo's `integrations/pi/install.sh` when no matching `<destDir>/<destName>/go.mod` is active |
 | `external` | 2 | Out-of-band files (`herdr-agent-state`, `moshi-hooks`) inspected read-only during `--audit` and never modified |
 
@@ -61,11 +61,10 @@ Deploy native Go extensions by symlinking or copying `go/<module>` to `~/.pig/ag
 
 ## Extensions
 
-### Native Go Extensions for PiG (13 Modules)
+### Native Go Extensions for PiG (12 Modules)
 
 | Extension | What It Solves |
 | --- | --- |
-| [`go/auto-continue`](go/auto-continue) | Automatically resumes multi-step tasks when the assistant stops early and no user input or error is pending |
 | [`go/no-tables`](go/no-tables) | Converts Markdown tables that wrap poorly in terminals into clean bullet lists, and repairs broken headings or code blocks |
 | [`go/cache-stats`](go/cache-stats) | Displays live per-turn and cumulative prompt-cache hit rates in the TUI status bar, with `/cache-stats` prefix diagnostics |
 | [`go/tool-guard`](go/tool-guard) | Hides orchestrator-only tools (`jev_check`, `ask_user_question`) inside subagent sessions while keeping standard file and shell tools enabled |
@@ -82,8 +81,8 @@ Deploy native Go extensions by symlinking or copying `go/<module>` to `~/.pig/ag
 ### TypeScript and Upstream Federated Entries
 
 - **[`extensions/magpie-image`](extensions/magpie-image)**: Registers image generation (`POST http://127.0.0.1:3425/v1/images/generations`, configurable via `MAGPIE_IMAGE_BASE_URL` and `MAGPIE_IMAGE_MODEL`) under provider `magpie-image` without overwriting chat models under `magpie`.
-- **Node Pi counterparts & upstream entries**: [`extensions/auto-continue`](extensions/auto-continue), [`extensions/no-tables`](extensions/no-tables), and [`extensions/jev-gate`](extensions/jev-gate) serve Node-based Pi hosts, while `codegraph-go` delegates to its upstream repository installer when the native Go directory is absent.
-- **Retired archive directories**: `go/moshi-hooks` (do not confuse with the active external `moshi-hooks` extension) and `extensions/exclude-tools-guard` are archived retired directories and are excluded from the 20 active registry entries. (`go/herdsman` and `go/pi-context-pruning` were removed entirely with their archival cleanup.)
+- **Node Pi counterparts & upstream entries**: [`extensions/no-tables`](extensions/no-tables) and [`extensions/jev-gate`](extensions/jev-gate) serve Node-based Pi hosts, while `codegraph-go` delegates to its upstream repository installer when the native Go directory is absent.
+- **Retired archive directories**: `go/moshi-hooks` (do not confuse with the active external `moshi-hooks` extension) and `extensions/exclude-tools-guard` are archived retired directories and are excluded from the 18 active registry entries. (`go/herdsman`, `go/pi-context-pruning`, `go/auto-continue`, and `extensions/auto-continue` were removed entirely with their archival cleanup.)
 
 ## Standalone CLI Tools
 
