@@ -65,8 +65,8 @@ bash install.sh magpie-image
 
 | 模块路径 | 解决的实际问题 |
 | --- | --- |
-| [`go/auto-continue`](go/auto-continue) | 多步任务执行中途如果助手意外停下，且当前没有报错或待发送的用户输入，自动发消息让任务续跑 |
-| [`go/no-tables`](go/no-tables) | 把终端里容易换行错位的 Markdown 表格自动转成清晰的分项列表，并顺手修复破损的标题与代码块格式 |
+| [`go/auto-continue`](go/auto-continue) | 多步任务执行中途如果助手意外停下，且当前没有报错或待发送的用户输入，自动发送消息恢复任务执行 |
+| [`go/no-tables`](go/no-tables) | 将终端中易换行错位的 Markdown 表格自动转换为清晰的分项列表，同时修复破损的标题与代码块格式 |
 | [`go/cache-stats`](go/cache-stats) | 在终端底部状态栏实时显示单轮与累计提示词缓存命中率，支持用 `/cache-stats` 排查提示词前缀变化 |
 | [`go/tool-guard`](go/tool-guard) | 在子代理会话中自动屏蔽主代理专属工具（`jev_check`、`ask_user_question`），同时保留常规文件查找与命令行工具 |
 | [`go/jev-gate`](go/jev-gate) | 注册 `magpie-jev` 分类器源与 `jev_check` 工具，请求经本地 Magpie 网关转发至云端 **Cloudflare Workers AI Clef**（请勿传入未脱敏密钥），用于子代理回传与发版前把关的 5 类事后审阅任务（契约核对、质量扫描、回执分拣、分歧判别与出处核验） |
