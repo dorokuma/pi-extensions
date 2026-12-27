@@ -11,8 +11,8 @@
 **面向 PiG 与 Pi 编程代理的原生 Go 扩展、TypeScript 扩展与统一安装管理工具集。**
 
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
-[![Go 扩展: 13](https://img.shields.io/badge/Go%20Extensions-13-818cf8?style=flat-square&labelColor=18181b)](#扩展模块一览)
-[![注册项: 20](https://img.shields.io/badge/Registry%20Entries-20-34d399?style=flat-square&labelColor=18181b)](#快速开始)
+[![Go 扩展: 12](https://img.shields.io/badge/Go%20Extensions-12-818cf8?style=flat-square&labelColor=18181b)](#扩展模块一览)
+[![注册项: 18](https://img.shields.io/badge/Registry%20Entries-18-34d399?style=flat-square&labelColor=18181b)](#快速开始)
 [![PiG & Pi](https://img.shields.io/badge/Runtime-PiG%20%2F%20Pi-fbbf24?style=flat-square&labelColor=18181b)](#扩展模块一览)
 
 [快速开始](#快速开始) · [扩展模块一览](#扩展模块一览) · [独立命令行工具](#独立命令行工具) · [开发与检查](#开发与检查)
@@ -21,14 +21,14 @@
 
 </div>
 
-`pi-extensions` 集中维护 13 个由 PiG 直接加载的纯 Go 扩展（[`go/`](go)），以及面向 Node 环境 Pi 的 TypeScript 扩展（[`extensions/`](extensions)）。全部 20 项扩展清单统一登记在 [`federated/registry.json`](federated/registry.json) 中，通过 [`install.sh`](install.sh) 完成状态巡检与分发。
+`pi-extensions` 集中维护 12 个由 PiG 直接加载的纯 Go 扩展（[`go/`](go)），以及面向 Node 环境 Pi 的 TypeScript 扩展（[`extensions/`](extensions)）。全部 18 项扩展清单统一登记在 [`federated/registry.json`](federated/registry.json) 中，通过 [`install.sh`](install.sh) 完成状态巡检与分发。
 
 ## 快速开始
 
 运行 `install.sh` 需要本机安装 **Go 1.26+**，脚本直接在本地从源码运行安装器，不从 Release 下载预编译二进制。脚本内部已自动附加 `GOWORK=off` 运行纯标准库安装器，新克隆仓库无需预先执行 `make -C go sdk-link` 即可直接使用。默认目标目录为 `~/.pig/agent/extensions`，可通过 `--dest-dir <DIR>` 或 `PI_EXT_DEST_DIR` 指定其他目录：
 
 ```bash
-# 列出全部 20 项注册扩展的类型与当前状态
+# 列出全部 18 项注册扩展的类型与当前状态
 bash install.sh --list
 
 # 只读巡检文件校验和、权限与未登记的多余文件
@@ -50,8 +50,8 @@ bash install.sh magpie-image
 
 | 注册类型 | 数量 | `install.sh` 处理方式 |
 | --- | --- | --- |
-| `native` | 13 | 由 PiG 直接从 `<destDir>/<destName>/go.mod` 加载，`--list` 与 `--audit` 仅做只读巡检，不执行写入 |
-| `hosted` | 4 | 从 `extensions/<name>/src/<name>.ts` 复制安装；检测到对应 `<destDir>/<destName>/go.mod` 时自动跳过 |
+| `native` | 12 | 由 PiG 直接从 `<destDir>/<destName>/go.mod` 加载，`--list` 与 `--audit` 仅做只读巡检，不执行写入 |
+| `hosted` | 3 | 从 `extensions/<name>/src/<name>.ts` 复制安装；检测到对应 `<destDir>/<destName>/go.mod` 时自动跳过 |
 | `federated` | 1 | 未部署对应 `<destDir>/<destName>/go.mod` 时，自动调用上游仓库的 `integrations/pi/install.sh` |
 | `external` | 2 | 外部维护条目（`herdr-agent-state`、`moshi-hooks`），仅在 `--audit` 时只读核查，绝不改写 |
 
@@ -61,11 +61,10 @@ bash install.sh magpie-image
 
 ## 扩展模块一览
 
-### PiG 原生 Go 扩展（13 个模块）
+### PiG 原生 Go 扩展（12 个模块）
 
 | 模块路径 | 解决的实际问题 |
 | --- | --- |
-| [`go/auto-continue`](go/auto-continue) | 多步任务执行中途如果助手意外停下，且当前没有报错或待发送的用户输入，自动发送消息恢复任务执行 |
 | [`go/no-tables`](go/no-tables) | 将终端中易换行错位的 Markdown 表格自动转换为清晰的分项列表，同时修复破损的标题与代码块格式 |
 | [`go/cache-stats`](go/cache-stats) | 在终端底部状态栏实时显示单轮与累计提示词缓存命中率，支持用 `/cache-stats` 排查提示词前缀变化 |
 | [`go/tool-guard`](go/tool-guard) | 在子代理会话中自动屏蔽主代理专属工具（`jev_check`、`ask_user_question`），同时保留常规文件查找与命令行工具 |
@@ -82,8 +81,8 @@ bash install.sh magpie-image
 ### TypeScript 扩展与上游同步项
 
 - **[`extensions/magpie-image`](extensions/magpie-image)**：将本地 Magpie 网关（默认 `POST http://127.0.0.1:3425/v1/images/generations`，支持 `MAGPIE_IMAGE_BASE_URL` 与 `MAGPIE_IMAGE_MODEL`）注册为独立的 `magpie-image` 图像生成源，不会覆盖原有的 `magpie` 对话模型配置。
-- **Node 版 Pi 对应扩展与上游条目**：[`extensions/auto-continue`](extensions/auto-continue)、[`extensions/no-tables`](extensions/no-tables) 与 [`extensions/jev-gate`](extensions/jev-gate) 供依赖 Node.js 的 Pi 环境使用；`codegraph-go` 在未部署原生 Go 目录时会自动调用上游仓库的安装脚本。
-- **历史退役归档目录**：`go/moshi-hooks`（勿与现役外部扩展 `moshi-hooks` 混淆）与 `extensions/exclude-tools-guard` 为历史退役归档目录，不计入 20 项现役注册表。（`go/herdsman` 与 `go/pi-context-pruning` 已随归档清理整体移除。）
+- **Node 版 Pi 对应扩展与上游条目**：[`extensions/no-tables`](extensions/no-tables) 与 [`extensions/jev-gate`](extensions/jev-gate) 供依赖 Node.js 的 Pi 环境使用；`codegraph-go` 在未部署原生 Go 目录时会自动调用上游仓库的安装脚本。
+- **历史退役归档目录**：`go/moshi-hooks`（勿与现役外部扩展 `moshi-hooks` 混淆）与 `extensions/exclude-tools-guard` 为历史退役归档目录，不计入 18 项现役注册表。（`go/herdsman`、`go/pi-context-pruning`、`go/auto-continue` 与 `extensions/auto-continue` 已随归档清理整体移除。）
 
 ## 独立命令行工具
 
